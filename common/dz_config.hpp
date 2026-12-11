@@ -32,11 +32,40 @@ struct PadConfig {
     int right = 0;
 };
 
+// ---- Theme (used by the app only; the sysmodule just parses and ignores it) ----------------------
+// Colors are 0xRRGGBB. The [theme] section is written LAST in the file: the sysmodule only reads the
+// first 1 KB of config.ini, so if the file ever outgrows that, only theme data is cut off.
+enum ThemeMode { ThemeDark = 0, ThemeLight = 1, ThemeCustom = 2, ThemeModeCount = 3 };
+
+enum ThemeColor {
+    ColorBg, ColorPanel, ColorText, ColorDim, ColorAccent, ColorDead, ColorGood, ColorWarn, ColorSel, ColorField,
+    ThemeColorCount
+};
+
+// Config keys (color_<name>) and the labels the app shows, in ThemeColor order.
+constexpr const char *ThemeColorKey[ThemeColorCount] = {
+    "bg", "panel", "text", "dim", "accent", "dead", "good", "warn", "sel", "field"};
+constexpr const char *ThemeColorLabel[ThemeColorCount] = {
+    "Background", "Panel", "Text", "Dim text", "Accent / highlight", "Dead zone", "Good", "Warning", "Selected row", "Stick field / bars"};
+
+constexpr uint32_t DarkTheme[ThemeColorCount] = {
+    0x16181E, 0x20232C, 0xE8EAEF, 0x8A909E, 0x2FB5F0, 0xE54B4B, 0x4CCB7A, 0xF0B43A, 0x2B3344, 0x12141A};
+constexpr uint32_t LightTheme[ThemeColorCount] = {
+    0xFFFFFF, 0xEDF0F6, 0x000000, 0x5A6272, 0x14308C, 0xC62828, 0x1B7A3E, 0xA85F00, 0xD3DDF3, 0xDDE3EE};
+
 struct Config {
     PadConfig pad[PadCount];
     bool rescale = true;    // remap [deadzone..max] -> [0..max] (no "jump" at the edge)
     bool logging = false;   // sysmodule writes boot.txt / log.txt (diagnostics only)
+    int  theme = ThemeDark; // ThemeMode
+    uint32_t custom[ThemeColorCount] = {
+        DarkTheme[0], DarkTheme[1], DarkTheme[2], DarkTheme[3], DarkTheme[4],
+        DarkTheme[5], DarkTheme[6], DarkTheme[7], DarkTheme[8], DarkTheme[9]};
 };
+
+inline const char *ThemeName(int mode) {
+    return mode == ThemeLight ? "light" : (mode == ThemeCustom ? "custom" : "dark");
+}
 
 inline int ClampPercent(int v) {
     return v < 0 ? 0 : (v > MaxPercent ? MaxPercent : v);
@@ -54,6 +83,34 @@ inline int ParseInt(const char *s) {
         s++;
     }
     return static_cast<int>(neg ? -v : v);
+}
+
+// "rrggbb" or "rgb", optional leading '#', surrounding blanks allowed. Returns false (and leaves
+// `out` alone) for anything else.
+inline bool ParseHexColor(const char *s, uint32_t &out) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '#') s++;
+    uint32_t v = 0;
+    int n = 0;
+    for (; n < 7; n++) {
+        const char ch = s[n];
+        uint32_t d;
+        if      (ch >= '0' && ch <= '9') d = static_cast<uint32_t>(ch - '0');
+        else if (ch >= 'a' && ch <= 'f') d = static_cast<uint32_t>(ch - 'a' + 10);
+        else if (ch >= 'A' && ch <= 'F') d = static_cast<uint32_t>(ch - 'A' + 10);
+        else break;
+        v = (v << 4) | d;
+    }
+    const char *e = s + n;
+    while (*e == ' ' || *e == '\t' || *e == '\r') e++;
+    if (*e != '\0') return false;
+    if (n == 6) { out = v; return true; }
+    if (n == 3) {
+        const uint32_t r = (v >> 8) & 0xF, g = (v >> 4) & 0xF, b = v & 0xF;
+        out = (r * 0x11) << 16 | (g * 0x11) << 8 | (b * 0x11);
+        return true;
+    }
+    return false;
 }
 
 // Parses "key=value" lines. Unknown keys, comments (; #) and [sections] are ignored.
@@ -85,6 +142,27 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
 
         if      (strcmp(p, "rescale") == 0) { c.rescale = (ParseInt(val) != 0); continue; }
         else if (strcmp(p, "logging") == 0) { c.logging = (ParseInt(val) != 0); continue; }
+        else if (strcmp(p, "theme") == 0) {
+            while (*val == ' ' || *val == '\t') val++;
+            char name[8] = {};
+            for (size_t k = 0; k + 1 < sizeof(name) && val[k] != '\0' && val[k] != ' ' && val[k] != '\t' && val[k] != '\r'; k++) {
+                name[k] = (val[k] >= 'A' && val[k] <= 'Z') ? static_cast<char>(val[k] + 32) : val[k];
+            }
+            if      (strcmp(name, "dark") == 0)   c.theme = ThemeDark;
+            else if (strcmp(name, "light") == 0)  c.theme = ThemeLight;
+            else if (strcmp(name, "custom") == 0) c.theme = ThemeCustom;
+            continue;
+        }
+        else if (strncmp(p, "color_", 6) == 0) {
+            for (int k = 0; k < ThemeColorCount; k++) {
+                if (strcmp(p + 6, ThemeColorKey[k]) == 0) {
+                    uint32_t v;
+                    if (ParseHexColor(val, v)) c.custom[k] = v;  // invalid text keeps the previous color
+                    break;
+                }
+            }
+            continue;
+        }
 
         // "<pad>_left" / "<pad>_right", pad = handheld | p1 .. p8
         const char *us = strchr(p, '_');
@@ -123,6 +201,9 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
     for (int i = 0; i < PadCount; i++) {
         add("%s_left=%d\n%s_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right));
     }
+    // Keep this section last (see the note above ThemeMode).
+    add("[theme]\n; theme = dark | light | custom;  color_* = html colors (rrggbb), used by the custom theme\ntheme=%s\n", ThemeName(c.theme));
+    for (int k = 0; k < ThemeColorCount; k++) add("color_%s=%06x\n", ThemeColorKey[k], static_cast<unsigned>(c.custom[k] & 0xFFFFFF));
     return n;
 }
 

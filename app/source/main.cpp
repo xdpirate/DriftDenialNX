@@ -5,9 +5,10 @@
 //   Up / Down      select row
 //   Left / Right   change value by 1   (L / R: by 5); on the Controller row: previous / next controller
 //   A              press the selected action / toggle
-//   Y              reset everything to off
+//   Y              reset the deadzones to off (keeps logging and theme)
 //   X              save to SD card
-//   ZL             open / close the diagnostics page (raw sticks, logging, sysmodule start)
+//   ZL             open / close the diagnostics page (raw sticks, connected controllers, modules)
+//   ZR             open / close the options page (sysmodule start, start at boot, logging, theme)
 //   + / -          quit (asks if there are unsaved changes)
 #include <switch.h>
 #include <cstdio>
@@ -28,18 +29,32 @@ namespace {
 constexpr int ScreenW = 1280, ScreenH = 720;
 
 enum Row { RowPad, RowLeft, RowRight, RowRescale, RowCopyAll, RowCount };
-enum DiagRow { DiagModule, DiagBoot, DiagLogging, DiagRowCount };
+enum OptRow { OptModule, OptBoot, OptLogging, OptTheme, OptRowCount };
+enum Page { PageMain, PageDiag, PageOptions };
 
 constexpr uint32_t Rgb(uint32_t r, uint32_t g, uint32_t b) { return r | (g << 8) | (b << 16) | 0xFF000000u; }
-constexpr uint32_t ColBg     = Rgb(0x16, 0x18, 0x1E);
-constexpr uint32_t ColPanel  = Rgb(0x20, 0x23, 0x2C);
-constexpr uint32_t ColText   = Rgb(0xE8, 0xEA, 0xEF);
-constexpr uint32_t ColDim    = Rgb(0x8A, 0x90, 0x9E);
-constexpr uint32_t ColAccent = Rgb(0x2F, 0xB5, 0xF0);
-constexpr uint32_t ColDead   = Rgb(0xE5, 0x4B, 0x4B);
-constexpr uint32_t ColGood   = Rgb(0x4C, 0xCB, 0x7A);
-constexpr uint32_t ColWarn   = Rgb(0xF0, 0xB4, 0x3A);
-constexpr uint32_t ColSel    = Rgb(0x2B, 0x33, 0x44);
+
+// The UI colors are runtime values: SetPalette() loads one of the dz::*Theme tables (0xRRGGBB).
+uint32_t ColBg, ColPanel, ColText, ColDim, ColAccent, ColDead, ColGood, ColWarn, ColSel, ColField;
+
+constexpr uint32_t FromHex(uint32_t v) { return Rgb((v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF); }
+
+void SetPalette(const uint32_t *p) {
+    ColBg     = FromHex(p[dz::ColorBg]);
+    ColPanel  = FromHex(p[dz::ColorPanel]);
+    ColText   = FromHex(p[dz::ColorText]);
+    ColDim    = FromHex(p[dz::ColorDim]);
+    ColAccent = FromHex(p[dz::ColorAccent]);
+    ColDead   = FromHex(p[dz::ColorDead]);
+    ColGood   = FromHex(p[dz::ColorGood]);
+    ColWarn   = FromHex(p[dz::ColorWarn]);
+    ColSel    = FromHex(p[dz::ColorSel]);
+    ColField  = FromHex(p[dz::ColorField]);
+}
+
+const uint32_t *PaletteFor(const dz::Config &c) {
+    return c.theme == dz::ThemeLight ? dz::LightTheme : (c.theme == dz::ThemeCustom ? c.custom : dz::DarkTheme);
+}
 
 u32 *g_px = nullptr;
 u32  g_stride = 0;  // in pixels
@@ -103,7 +118,7 @@ void TextCentered(int cx, int y, const char *s, uint32_t col, int scale = 1) {
 bool LoadFromSd(dz::Config &c) {
     FILE *f = fopen(dz::ConfigPath, "r");
     if (!f) return false;
-    char buf[1024];
+    char buf[2048];
     const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
     fclose(f);
     buf[n] = '\0';
@@ -115,7 +130,7 @@ bool SaveToSd(const dz::Config &c) {
     mkdir("sdmc:/config", 0777);
     mkdir(dz::ConfigDir, 0777);
 
-    char buf[1024];
+    char buf[2048];
     const size_t n = dz::FormatConfig(buf, sizeof(buf), c);
 
     // Write a temp file and rename, so the sysmodule never reads a half-written config.
@@ -150,7 +165,10 @@ void PingSysmodule(bool module_running) {
 }
 
 bool SameConfig(const dz::Config &a, const dz::Config &b) {
-    if (a.rescale != b.rescale || a.logging != b.logging) return false;
+    if (a.rescale != b.rescale || a.logging != b.logging || a.theme != b.theme) return false;
+    for (int k = 0; k < dz::ThemeColorCount; k++) {
+        if (a.custom[k] != b.custom[k]) return false;
+    }
     for (int i = 0; i < dz::PadCount; i++) {
         if (a.pad[i].left != b.pad[i].left || a.pad[i].right != b.pad[i].right) return false;
     }
@@ -164,7 +182,7 @@ void DrawStickPanel(int px, int py, int pw, const char *title, StickView s, int 
     TextCentered(px + pw / 2, py + 10, title, ColText, 1);
 
     const float cx = px + pw / 2.0f, cy = py + 160.0f, R = 110.0f;
-    Circle(cx, cy, R, 0, Rgb(0x12, 0x14, 0x1A));
+    Circle(cx, cy, R, 0, ColField);
     if (percent > 0) Circle(cx, cy, R * percent / 100.0f, 0, ColDead, 90);
     Circle(cx, cy, R, 2, ColDim);
     if (percent > 0) Circle(cx, cy, R * percent / 100.0f, 2, ColDead);
@@ -283,7 +301,7 @@ void DrawRow(int y, bool sel, const char *label, const char *value, int bar_perc
     Text(80, y + 7, label, sel ? ColText : ColDim);
     if (bar_percent >= 0) {
         const int bx = 520, bw = 440;
-        FillRect(bx, y + 13, bw, 8, Rgb(0x12, 0x14, 0x1A));
+        FillRect(bx, y + 13, bw, 8, ColField);
         FillRect(bx, y + 13, bw * bar_percent / dz::MaxPercent, 8, ColAccent);
         Text(1000, y + 7, value, sel ? ColText : ColDim);
     } else {
@@ -296,7 +314,7 @@ void DrawModuleStatus() {
     if (g_module_state_unknown) { t = "sysmodule: unknown (pm:dmnt unavailable)"; col = ColWarn; }
     else if (g_module_running)  { t = "sysmodule: running";                        col = ColGood; }
     else                        { t = "sysmodule: NOT running";                    col = ColDead; }
-    Text(480, 30, t, col);
+    Text(1220 - TextWidth(t), 30, t, col);   // right edge of the right stick panel
 }
 
 bool ProcessRunning(u64 program_id, u64 *pid_out = nullptr) {
@@ -430,32 +448,15 @@ void WriteAppLog(const dz::Config &c) {
     fclose(f);
 }
 
-void DrawDiagnostics(const dz::Config &c, int dsel, bool dirty, const char *status) {
+void DrawDiagnostics(const dz::Config &c, bool dirty, const char *status) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "Diagnostics", ColText, 2);
     DrawModuleStatus();
-    if (dirty) Text(1220 - TextWidth("unsaved changes"), 30, "unsaved changes", ColWarn);
-
-    char v[96];
-    if (g_module_state_unknown)  snprintf(v, sizeof v, "unknown");
-    else if (g_module_running)   snprintf(v, sizeof v, "running (pid %llu)", (unsigned long long)g_module_pid);
-    else                         snprintf(v, sizeof v, "not running  -  A: start");
-    DrawRow(80, dsel == DiagModule, "Sysmodule", v, -1, g_module_running ? ColGood : ColDead);
-    {
-        const BootState bs = GetBootState();
-        const char *bv = bs == BootEnabled  ? "enabled  -  A: disable (takes effect after a reboot)"
-                       : bs == BootDisabled ? "disabled  -  A: enable (takes effect after a reboot)"
-                                            : "not installed (no boot2.flag found)";
-        DrawRow(120, dsel == DiagBoot, "Start at boot", bv, -1, bs == BootEnabled ? ColGood : (bs == BootDisabled ? ColWarn : ColDead));
-    }
-    DrawRow(160, dsel == DiagLogging, "Write log files (boot.txt, log.txt, ...)", c.logging ? "on  (press X to save)" : "off", -1, c.logging ? ColWarn : 0);
-
-    Text(60, 206, "A running sysmodule cannot be stopped safely (the system would crash). To turn it off, disable", ColDim);
-    Text(60, 228, "\"Start at boot\" and reboot. Logging writes to the SD card, so leave it off unless you chase a problem.", ColDim);
+    if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
     // Raw sticks of every style, for the first player slot and the built-in controls.
-    Text(60, 270, "Raw sticks (before filtering)", ColDim);
-    int y = 300;
+    Text(60, 80, "Raw sticks (before filtering)", ColDim);
+    int y = 110;
     HidNpadHandheldState h; HidNpadFullKeyState f; HidNpadJoyDualState d; HidNpadJoyLeftState jl; HidNpadJoyRightState jr;
     bool ok;
     ok = hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &h, 1) > 0;
@@ -470,8 +471,8 @@ void DrawDiagnostics(const dz::Config &c, int dsel, bool dirty, const char *stat
     DrawDebugLine(y, "Player 1  Joy-Con (R)", ok, jr.analog_stick_l, jr.analog_stick_r); y += 28;
 
     ScanFlaggedModules(false);
-    DrawFlaggedModules(700, 270);
-    y += 20;
+    DrawFlaggedModules(700, 80);
+    y += 30;
     Text(60, y, "Connected controllers:", ColDim); y += 26;
     for (int i = 0; i < SelectorCount; i++) {
         const int idx = PadIndexForSelector(i);
@@ -482,14 +483,119 @@ void DrawDiagnostics(const dz::Config &c, int dsel, bool dirty, const char *stat
     }
 
     if (status[0]) Text(60, 626, status, ColWarn);
-    Text(60, 656, "Up/Down select   A activate   X save   ZL back   +/- quit", ColDim);
+    Text(60, 656, "ZL back   ZR options   X save   +/- quit", ColDim);
+}
+
+const char *const ThemeModeLabel[dz::ThemeModeCount] = {"Dark", "Light", "Custom"};
+
+void DrawOptions(const dz::Config &c, int osel, bool dirty, const char *status) {
+    FillRect(0, 0, ScreenW, ScreenH, ColBg);
+    Text(60, 22, "Options", ColText, 2);
+    DrawModuleStatus();
+    if (dirty) Text(480, 30, "unsaved changes", ColWarn);
+
+    char v[96];
+    if (g_module_state_unknown)  snprintf(v, sizeof v, "unknown");
+    else if (g_module_running)   snprintf(v, sizeof v, "running (pid %llu)", (unsigned long long)g_module_pid);
+    else                         snprintf(v, sizeof v, "not running  -  A: start");
+    DrawRow(80, osel == OptModule, "Sysmodule", v, -1, g_module_running ? ColGood : ColDead);
+    {
+        const BootState bs = GetBootState();
+        const char *bv = bs == BootEnabled  ? "enabled  -  A: disable (takes effect after a reboot)"
+                       : bs == BootDisabled ? "disabled  -  A: enable (takes effect after a reboot)"
+                                            : "not installed (no boot2.flag found)";
+        DrawRow(120, osel == OptBoot, "Start at boot", bv, -1, bs == BootEnabled ? ColGood : (bs == BootDisabled ? ColWarn : ColDead));
+    }
+    DrawRow(160, osel == OptLogging, "Write log files (boot.txt, log.txt, ...)", c.logging ? "on  (press X to save)" : "off", -1, c.logging ? ColWarn : 0);
+    {
+        const int m = (c.theme >= 0 && c.theme < dz::ThemeModeCount) ? c.theme : dz::ThemeDark;
+        snprintf(v, sizeof v, m == dz::ThemeCustom ? "<  %s  >   A: edit colours" : "<  %s  >", ThemeModeLabel[m]);
+        DrawRow(200, osel == OptTheme, "Theme", v, -1);
+    }
+
+    Text(60, 256, "A running sysmodule cannot be stopped safely (the system would crash). To turn it off, disable", ColDim);
+    Text(60, 278, "\"Start at boot\" and reboot. Logging writes to the SD card, so leave it off unless you chase a problem.", ColDim);
+    Text(60, 312, "Theme: Left/Right pick Dark, Light or Custom. On Custom, A opens the colour editor.", ColDim);
+    Text(60, 334, "The theme and custom colours are stored in config.ini when you press X.", ColDim);
+
+    if (status[0]) Text(60, 626, status, ColWarn);
+    Text(60, 656, "Up/Down select   A activate   Left/Right theme   X save   ZR back   ZL diagnostics   +/- quit", ColDim);
+}
+
+// ---- Custom colour editor (modal) ---------------------------------------------------------------
+// Each color is six hex digits. A starts editing a box: Left/Right move the cursor, Up/Down change the
+// digit (L/R by 4), A or B finishes. "Preview" shows the whole app in the edited colors until a button is pressed.
+constexpr int EditorRows = dz::ThemeColorCount;   // rows 0..9 = colors, row 10 = the button row
+enum EditorButton { BtnSave, BtnCancel, BtnPreview, BtnCount };
+
+struct Editor {
+    bool open = false;
+    bool editing = false;
+    bool previewing = false;
+    int  row = 0;
+    int  btn = 0;
+    int  cursor = 0;
+    uint32_t col[dz::ThemeColorCount] = {};
+};
+
+void EditorStepDigit(Editor &e, int d) {
+    const int shift = (5 - e.cursor) * 4;
+    uint32_t &v = e.col[e.row];
+    const uint32_t nd = (((v >> shift) & 0xF) + static_cast<uint32_t>(d + 16)) & 0xF;
+    v = (v & ~(0xFu << shift)) | (nd << shift);
+}
+
+void DrawEditor(const Editor &e) {
+    FillRect(0, 0, ScreenW, ScreenH, Rgb(0, 0, 0), 170);   // dim the page behind
+    SetPalette(dz::DarkTheme);                            // the dialogue always uses readable colors
+    const int mx = 240, my = 50, mw = 800, mh = 620;
+    FillRect(mx - 2, my - 2, mw + 4, mh + 4, ColAccent);
+    FillRect(mx, my, mw, mh, ColBg);
+    Text(mx + 30, my + 16, "Custom theme colours", ColText, 2);
+    Text(mx + 30, my + 56, "Colours are html hex values (rrggbb).", ColDim);
+
+    for (int k = 0; k < EditorRows; k++) {
+        const int y = my + 90 + k * 38;
+        const bool sel = (e.row == k);
+        if (sel) { FillRect(mx + 16, y, mw - 32, 34, ColSel); FillRect(mx + 16, y, 4, 34, ColAccent); }
+        Text(mx + 34, y + 7, dz::ThemeColorLabel[k], sel ? ColText : ColDim);
+
+        const int bx = mx + 340, bw = 150;
+        FillRect(bx, y + 2, bw, 30, ColField);
+        char hex[8];
+        snprintf(hex, sizeof hex, "#%06x", static_cast<unsigned>(e.col[k] & 0xFFFFFF));
+        Text(bx + 12, y + 7, hex, sel ? ColText : ColDim);
+        if (sel && e.editing) {
+            const int cx = bx + 12 + (1 + e.cursor) * FontW;
+            FillRect(cx, y + 5, FontW, 24, ColAccent);
+            char one[2] = {hex[1 + e.cursor], 0};
+            Text(cx, y + 7, one, ColBg);
+        }
+        // little preview swatch with a frame
+        FillRect(mx + 520, y + 2, 64, 30, ColDim);
+        FillRect(mx + 522, y + 4, 60, 26, FromHex(e.col[k]));
+    }
+
+    const int by = my + 90 + EditorRows * 38 + 14;
+    static const char *const names[BtnCount] = {"Save", "Cancel", "Preview"};
+    for (int b = 0; b < BtnCount; b++) {
+        const int bx = mx + 70 + b * 240, bw = 200;
+        const bool sel = (e.row == EditorRows && e.btn == b);
+        FillRect(bx, by, bw, 40, sel ? ColAccent : ColPanel);
+        TextCentered(bx + bw / 2, by + 10, names[b], sel ? ColBg : ColText);
+    }
+
+    Text(mx + 30, my + mh - 54, e.editing ? "Left/Right cursor   Up/Down digit (L/R: +-4)   A/B done"
+                                          : "Up/Down select  A edit/press  B cancel  X: Light  Y: Dark preset", ColDim);
+    Text(mx + 30, my + mh - 30, "Save keeps the colours (then press X on the options page to store them).", ColDim);
 }
 
 void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "DriftDenialNX", ColText, 2);
+    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.0.1", ColDim);
     DrawModuleStatus();
-    if (dirty) Text(1220 - TextWidth("unsaved changes"), 30, "unsaved changes", ColWarn);
+    if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
     const int idx = PadIndexForSelector(psel);
     const dz::PadConfig &pc = c.pad[idx];
@@ -521,9 +627,10 @@ void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *st
     if (strcmp(sum, "Active:") == 0) strcpy(sum, "No filters active (every controller is off).");
     Text(60, 598, sum, ColDim);
 
-    if (status[0]) Text(60, 624, status, ColWarn);
-    Text(60, 654, "Up/Down select   Left/Right change (L/R +-5)   A press   Y reset all   X save   ZL diagnostics   +/- quit", ColDim);
-    Text(60, 680, "Range: off or 1-50%. Drift usually needs 1-5%. Joy-Cons / Pro Controllers use their Player slot.", ColDim);
+    if (status[0]) Text(60, 620, status, ColWarn);
+    Text(60, 646, "Up/Down select   Left/Right change (L/R +-5)   A press   Y reset deadzones   X save", ColDim);
+    Text(60, 668, "ZL diagnostics   ZR options   +/- quit", ColDim);
+    Text(60, 692, "Range: off or 1-50%. Drift usually needs 1-5%. Joy-Cons / Pro Controllers use their Player slot.", ColDim);
 }
 
 int WrapSel(int v, int n) { return ((v % n) + n) % n; }
@@ -538,7 +645,8 @@ int main(int argc, char **argv) {
     padInitializeDefault(&pad);
 
     bool pm_ok = R_SUCCEEDED(pmdmntInitialize());
-    bool diag_page = false;
+    int page = PageMain;
+    Editor ed;
 
     Framebuffer fb;
     framebufferCreate(&fb, nwindowGetDefault(), ScreenW, ScreenH, PIXEL_FORMAT_RGBA_8888, 2);
@@ -552,7 +660,7 @@ int main(int argc, char **argv) {
     saved = cfg;
 
     bool app_log_written = false;
-    int sel = 0, dsel = 0;
+    int sel = 0, osel = 0;
     int psel = 0;               // selector index (0 = built-in)
     bool psel_chosen = false;   // picked a default (first connected controller) yet?
     bool confirm_quit = false;
@@ -582,16 +690,71 @@ int main(int argc, char **argv) {
         if (exit_countdown >= 0) {
             if (--exit_countdown < 0) break;
         } else {
-            if (down & HidNpadButton_ZL) { diag_page = !diag_page; confirm_quit = false; if (diag_page) WriteAppLog(cfg); }
+            if (ed.open) {
+                // Modal colour editor: it owns all input while it is open.
+                if (ed.previewing) {
+                    if (down) ed.previewing = false;
+                } else if (ed.editing) {
+                    if (down & HidNpadButton_Left)  ed.cursor = ed.cursor > 0 ? ed.cursor - 1 : 0;
+                    if (down & HidNpadButton_Right) ed.cursor = ed.cursor < 5 ? ed.cursor + 1 : 5;
+                    if (down & HidNpadButton_Up)    EditorStepDigit(ed, +1);
+                    if (down & HidNpadButton_Down)  EditorStepDigit(ed, -1);
+                    if (down & HidNpadButton_R)     EditorStepDigit(ed, +4);
+                    if (down & HidNpadButton_L)     EditorStepDigit(ed, -4);
+                    if (down & (HidNpadButton_A | HidNpadButton_B)) ed.editing = false;
+                } else {
+                    if (down & HidNpadButton_Up)   ed.row = WrapSel(ed.row - 1, EditorRows + 1);
+                    if (down & HidNpadButton_Down) ed.row = WrapSel(ed.row + 1, EditorRows + 1);
+                    if (down & HidNpadButton_B) ed.open = false;
+                    if (ed.row < EditorRows) {
+                        if (down & HidNpadButton_A) { ed.editing = true; ed.cursor = 0; }
+                        if (down & HidNpadButton_X) { for (int k = 0; k < dz::ThemeColorCount; k++) ed.col[k] = dz::LightTheme[k]; }
+                        if (down & HidNpadButton_Y) { for (int k = 0; k < dz::ThemeColorCount; k++) ed.col[k] = dz::DarkTheme[k]; }
+                    } else {
+                        if (down & HidNpadButton_Left)  ed.btn = WrapSel(ed.btn - 1, BtnCount);
+                        if (down & HidNpadButton_Right) ed.btn = WrapSel(ed.btn + 1, BtnCount);
+                        if (down & HidNpadButton_A) {
+                            if (ed.btn == BtnSave) {
+                                for (int k = 0; k < dz::ThemeColorCount; k++) cfg.custom[k] = ed.col[k];
+                                cfg.theme = dz::ThemeCustom;
+                                ed.open = false;
+                                snprintf(status, sizeof status, "Custom colours applied. Press X to save them to the SD card.");
+                            } else if (ed.btn == BtnCancel) {
+                                ed.open = false;
+                                snprintf(status, sizeof status, "Colour changes discarded.");
+                            } else {
+                                ed.previewing = true;
+                            }
+                        }
+                    }
+                }
+            } else {
+            if (down & HidNpadButton_ZL) { page = (page == PageDiag) ? PageMain : PageDiag; confirm_quit = false; if (page == PageDiag) WriteAppLog(cfg); }
+            if (down & HidNpadButton_ZR) { page = (page == PageOptions) ? PageMain : PageOptions; confirm_quit = false; }
 
-            if (diag_page) {
-                if (down & HidNpadButton_Up)   dsel = WrapSel(dsel - 1, DiagRowCount);
-                if (down & HidNpadButton_Down) dsel = WrapSel(dsel + 1, DiagRowCount);
+            if (page == PageDiag) {
+                // Diagnostics only: nothing to change here.
+            } else if (page == PageOptions) {
+                if (down & HidNpadButton_Up)   osel = WrapSel(osel - 1, OptRowCount);
+                if (down & HidNpadButton_Down) osel = WrapSel(osel + 1, OptRowCount);
+                if (osel == OptTheme && (down & (HidNpadButton_Left | HidNpadButton_Right))) {
+                    cfg.theme = WrapSel(cfg.theme + ((down & HidNpadButton_Left) ? -1 : 1), dz::ThemeModeCount);
+                    confirm_quit = false;
+                }
                 if (down & HidNpadButton_A) {
-                    if (dsel == DiagLogging) {
+                    confirm_quit = false;
+                    if (osel == OptTheme) {
+                        if (cfg.theme == dz::ThemeCustom) {
+                            ed = Editor{};
+                            ed.open = true;
+                            for (int k = 0; k < dz::ThemeColorCount; k++) ed.col[k] = cfg.custom[k];
+                        } else {
+                            cfg.theme = WrapSel(cfg.theme + 1, dz::ThemeModeCount);
+                        }
+                    } else if (osel == OptLogging) {
                         cfg.logging = !cfg.logging;
                         WriteAppLog(cfg);
-                    } else if (dsel == DiagBoot) {
+                    } else if (osel == OptBoot) {
                         const BootState bs = GetBootState();
                         if (bs == BootMissing) {
                             snprintf(status, sizeof status, "No boot2.flag found for the sysmodule. Reinstall it into atmosphere/contents.");
@@ -601,7 +764,7 @@ int main(int argc, char **argv) {
                         } else {
                             snprintf(status, sizeof status, "Could not rename the boot flag on the SD card.");
                         }
-                    } else if (dsel == DiagModule) {
+                    } else if (osel == OptModule) {
                         if (g_module_state_unknown) {
                             snprintf(status, sizeof status, "Cannot control the sysmodule (pm:dmnt unavailable).");
                         } else if (g_module_running) {
@@ -652,9 +815,11 @@ int main(int argc, char **argv) {
                     }
                 }
                 if (down & HidNpadButton_Y) {
-                    const bool keep_logging = cfg.logging;
+                    const dz::Config keep = cfg;   // Y resets the deadzones only
                     cfg = dz::Config{};
-                    cfg.logging = keep_logging;
+                    cfg.logging = keep.logging;
+                    cfg.theme = keep.theme;
+                    for (int k = 0; k < dz::ThemeColorCount; k++) cfg.custom[k] = keep.custom[k];
                     status[0] = '\0';
                     confirm_quit = false;
                 }
@@ -675,6 +840,7 @@ int main(int argc, char **argv) {
                 confirm_quit = true;
                 snprintf(status, sizeof status, "Unsaved changes! Press +/- again to quit anyway, X to save.");
             }
+            }  // !ed.open
         }
 
         // Tell the sysmodule we are open so it passes raw input through (~4x/second).
@@ -692,8 +858,17 @@ int main(int argc, char **argv) {
         g_px = static_cast<u32 *>(framebufferBegin(&fb, &stride_bytes));
         g_stride = stride_bytes / 4;
         const bool dirty_now = !SameConfig(cfg, saved);
-        if (diag_page) DrawDiagnostics(cfg, dsel, dirty_now, status);
-        else           DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks);
+        SetPalette((ed.open && ed.previewing) ? ed.col : PaletteFor(cfg));
+        if (page == PageDiag)         DrawDiagnostics(cfg, dirty_now, status);
+        else if (page == PageOptions) DrawOptions(cfg, osel, dirty_now, status);
+        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks);
+        if (ed.open && !ed.previewing) {
+            DrawEditor(ed);
+        } else if (ed.open) {
+            SetPalette(dz::DarkTheme);
+            FillRect(0, ScreenH - 36, ScreenW, 36, ColPanel);
+            TextCentered(ScreenW / 2, ScreenH - 28, "PREVIEW of the edited colours  -  press any button to return to the editor", ColText);
+        }
         framebufferEnd(&fb);
     }
 
