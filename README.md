@@ -6,7 +6,7 @@
 
 Worn and defective analogue sticks can report small movements even when you are not touching them (commonly known as "drift"), which makes characters walk and cameras spin by themselves without any input. DriftDenialNX adds a configurable deadzone to each stick of each controller, so the small unwanted movements are filtered out before the game receives them. It runs in the background on homebrewed consoles running [Atmosphere](https://github.com/Atmosphere-NX/Atmosphere), works in games and homebrew, and you configure it with a small app.
 
-**Download the latest release from [releases](https://github.com/xdpirate/DriftDenialNX/releases)!**
+**Download the latest release from [releases](https://github.com/xdpirate/DriftDenialNX/releases/latest)!**
 
 ## Features
 
@@ -25,7 +25,7 @@ Keep in mind that a software solution such as this merely *hides* the drift, it 
 
 ## Install
 
-1. Download the [newest release](https://github.com/xdpirate/DriftDenialNX/releases), unpack the zip file, and copy its contents to the root of the SD card, overwriting and merging folders.
+1. Download the [newest release](https://github.com/xdpirate/DriftDenialNX/releases/latest), unpack the zip file, and copy its contents to the root of the SD card, overwriting and merging folders.
 2. Reboot the console into Atmosphere. The module starts automatically upon boot.
 
 ## Usage
