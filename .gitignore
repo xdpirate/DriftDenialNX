@@ -1,0 +1,9 @@
+# Build output (the SD card tree produced by the build)
+dist/
+
+# App build artifacts
+app/build/
+app/*.elf
+app/*.nacp
+app/*.nro
+app/*.map

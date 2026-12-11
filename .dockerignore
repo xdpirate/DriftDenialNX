@@ -1,0 +1,7 @@
+dist
+app/build
+app/*.nro
+app/*.elf
+app/*.nacp
+*.tar.gz
+.git

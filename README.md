@@ -1,0 +1,206 @@
+# DriftDenialNX
+
+**Hides analogue stick drift on a Nintendo Switch.**
+
+Worn and defective analog sticks can report small movements even when you are not touching them (commonly known as "drift"), which makes characters walk and cameras spin by themselves without any input. DriftDenialNX adds a configurable deadzone to each stick of each controller, so the small unwanted movements are filtered out before the game receives them. It runs in the background on homebrewed consoles running [Atmosphere](https://github.com/Atmosphere-NX/Atmosphere), works in games and homebrew, and you configure it with a small app.
+
+**Download the latest release from [releases](https://github.com/xdpirate/DriftDenialNX/releases)!**
+
+## Features
+
+* Set a deadzone from 1 to 50 % separately for the left and right stick.
+* Settings are per controller: the console's built-in controls (Switch Lite or handheld mode), Joy-Cons (single or as a pair) and Pro Controllers, for Players 1 to 8.
+* A live preview shows exactly where your stick is and what the game will see.
+* Changes apply immediately, no reboot needed.
+* Starts by itself when the console boots.
+
+Tested and working on:
+
+* Switch Lite (built-in sticks) with Atmosphere 1.12.2 and firmware 23.5.0.
+* Switch V1 (handheld mode and Joy-Cons over BT) with Atmopshere 1.12.2 on firmwares 20.5.0 and 23.5.0
+
+Keep in mind that a software solution such as this merely *hides* the drift, it does not repair the stick. If the drift gets worse, or exceeds the limits of the program, you should either [change out the stick module](https://www.ifixit.com/Guide/Left+Joy-Con+Joystick+Replacement/113182), or buy a new one (buy a quality 3rd party controller such as an 8bitdo controller, to avoid having the same problem down the line in 6 months).
+
+## Install
+
+1. Download the [newest release](https://github.com/xdpirate/DriftDenialNX/releases), unpack the zip file, and copy its contents to the root of the SD card, overwriting and merging folders.
+2. Reboot the console into Atmosphere. The module starts automatically upon boot.
+
+## Usage
+
+1. Start **DriftDenialNX** from the Homebrew Menu.
+2. Choose the controller you want to set up in the **Controller** row.
+3. Look at the stick preview. If the dot sits off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
+5. Press **X** to save. That is all: games now see the filtered input. No reboot is needed. Press + or the Home button to exit
+6. Play on with no drift!
+
+While the app is open, input is passed through unfiltered so the preview shows the true stick position (the red ring is your deadzone). Filtering starts again about a second after you close the app.
+
+### Controls in the app
+
+| Button | Action |
+| --- | --- |
+| Up / Down | select a row |
+| Left / Right | change value |
+| L / R | change value by 5 |
+| A | press or toggle the selected row |
+| X | save |
+| Y | reset every deadzone to off |
+| ZL | diagnostics page |
+| + / - | quit |
+
+Other settings on the main page:
+
+* **Smooth edge**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off.
+* **Copy these deadzones to ALL controllers**: handy if you use several controllers with the same problem.
+
+Player slots follow the order in which the console assigned the controllers. If you swap which controller is Player 1, the settings stay with the slot, not the controller.
+
+### Diagnostics page (ZL)
+
+* **Sysmodule**: shows whether the module is running and its process ID. Press **A** to start it if it is not running.
+* **Start at boot**: press **A** to turn the automatic start on or off. This renames `flags/boot2.flag` to `flags/boot2.flag.off` and back, and takes effect after a reboot.
+* **Write log files**: off by default. When on (save with **X**), the module and the app write `boot.txt`, `log.txt`, `startup.txt` and `app_log.txt` to `config/DriftDenialNX/`. They help when reporting a problem. Leave this off normally, because it writes to the SD card.
+* Raw stick values and the list of connected controllers with their deadzones.
+
+The module cannot be stopped while the console is running: Atmosphere's service manager would crash the console the next time anything uses controller input. To turn it off, set **Start at boot** to disabled, and reboot.
+
+## Troubleshooting
+
+* **Header says `sysmodule: NOT running`.** Check that `atmosphere/contents/00FF000044444E58/`
+  contains `exefs.nsp` and `flags/boot2.flag` (and that **Start at boot** is not disabled),
+  then reboot. You can also press **A** on the Sysmodule row of the diagnostics page to start
+  it right away. Turn on logging and attach `app_log.txt` when reporting a problem.
+* **The console shows an error screen right after boot, or hangs at the Nintendo logo.** Delete
+  `atmosphere/contents/00FF000044444E58` from the SD card on a PC (or only its `flags/boot2.flag`
+  to stop the automatic start) and report the problem.
+* **Games do not seem to use the deadzone.** The filter only applies to games and homebrew, not to
+  the Home menu or overlays. Make sure you pressed **X** to save, and that you set the deadzone
+  for the controller that is actually in use.
+
+## Known limitations
+
+* Not applied in the Home menu or overlays (only games and homebrew).
+* Button presses derived from the stick direction (for example a stick used as a D-pad) are not
+  recomputed. This does not matter for small deadzones.
+
+## Building
+
+### With Docker (recommended)
+
+No toolchain is needed on your machine, only Docker. The image is Debian-based (devkitPro's
+`devkita64`) with libnx and Atmosphere with its libraries prebuilt:
+
+```
+docker build -t driftdenialnx-build .
+# optional: pin versions
+#   docker build --build-arg AMS_REF=<tag> --build-arg LIBNX_REF=<tag> -t driftdenialnx-build .
+
+docker run --rm --user "$(id -u):$(id -g)" -v "$PWD":/work driftdenialnx-build
+```
+
+The SD-card tree appears in `./dist`. After editing sources, rerun the `docker run` line; only
+the project is rebuilt. For a shell inside the container, add `bash` at the end of the command.
+
+### Without Docker
+
+Prerequisites: devkitPro (devkitA64, libnx) and an Atmosphere source checkout that builds on its
+own.
+
+```
+tools/install_into_atmosphere.sh /path/to/Atmosphere
+```
+
+### Layout
+
+* `sysmodule/`: the Atmosphere MITM sysmodule that intercepts the `hid` service
+* `app/`: the NRO configuration app
+* `common/`: config format and deadzone math shared by both (unit-tested on a PC)
+* `tests/`: host-side tests for the math and config parsing
+
+## How it works
+
+Games read input from a 0x40000-byte shared-memory block that `hid` hands out through
+`IAppletResource::GetSharedMemoryHandle`; clients map it read-only. The sysmodule is a
+man-in-the-middle (MITM) of `hid`. For each game or homebrew client it:
+
+1. forwards `CreateAppletResource` to the real service, so the real block is still created
+   for that client,
+2. maps the real block read-only and creates its own,
+3. runs a thread (about 200 Hz) that copies the real block into its own; for every controller
+   with a deadzone configured (npad entries 0 to 7 = Player 1 to 8, 8 = handheld / built-in), every
+   stick sample in every lifo (full key, handheld, joy dual, joy left, joy right, system ext;
+   all history entries) is passed through a **radial** deadzone, staged in a scratch buffer so
+   clients never see unfiltered values,
+4. gives the client the handle of its own block.
+
+All other `hid` commands are forwarded untouched. The Home menu, overlays and other system
+modules are not intercepted.
+
+Config is stored at `sdmc:/config/DriftDenialNX/config.ini` (the app writes it for you):
+
+```
+[general]
+rescale=1
+logging=0
+[deadzone]
+handheld_left=3
+handheld_right=0
+p1_left=2
+p1_right=2
+...
+```
+
+The app tells the module "I am open" through a tiny in-memory IPC service (`dz:cfg`), so
+no files are written while you use it.
+
+### Implementation notes
+
+Things that took effort to find out and may help other Atmosphere module authors:
+
+* **Title ID range.** Atmosphere's loader treats IDs from `0x0100000000010000` upward as games
+  and looks for a base game package, so an SD-only module with such an ID is never launched by
+  `boot2`, silently, while launching it by hand works. Custom modules belong in the `0x00FF...`
+  range.
+* `CreateAppletResource` carries one 8-byte value (the aruid) plus the process ID in the IPC
+  header. libstratosphere models "process ID in the header" as a parameter that also occupies 8
+  raw bytes, so the handler declares only the process ID and reads the aruid from the request in
+  the TLS buffer. Declaring both makes libstratosphere reject every request (`2011-0301` in
+  games).
+* The server needs domain support (`MaxDomains > 0`) because clients may convert the session.
+* A MITM module cannot be terminated: `sm` keeps a session to its query interface and aborts
+  (console crash) at the next lookup of the MITM'd service. Hence there is no "stop" button.
+* There is intentionally no `mitm.lst`: with it, `sm` blocks every `hid` client until the
+  module registers, so a module that fails to start would hang the boot at the logo.
+* `hid` must be registered with `sm` before the MITM can be installed, so the module retries at
+  boot; if another copy already installed the MITM it exits quietly.
+
+## LLM disclosure and policy
+
+I've been looking for something that adds deadzones to Nintendo Switch controllers since it became apparent that Switch sticks get drift at a high rate. Even with high activity in the NX homebrew scene, no one ever made an implementation of this, and it was never added to the official firmware either, even though it could "fix" a ton of controllers that only had slight drift within the first ~15% of the sticks' range.
+
+I dislike the proliferation of LLMs as much as the next guy, but I've also come to accept that they're here to stay. I'm an IT professional with a degree, and a developer, so I have knowledge of the the tools and methodologies involved in creating software like this. I do not however have any knowledge of the internals of the Nintendo Switch, Atmosphere, or working with ARM-based machines, and just wanted to solve a problem, hence why this is mostly written by Claude (the free edition). I built, guided, tested, and troubleshot it, but I did not write it, so I cannot take credit for that.
+
+You are free to ignore the project if you're opposed to LLM usage, but whining about it in issues or discussions will not be accepted. My personal opinion is that this is the only thing an LLM should be used for; as a coding agent/tutor to expedite software development, it is much more worrying that people use these statistical word generators as therapists or as a canonical source of truth.
+
+LLM contributions are thus welcome, but **you** yourself are responsible for their contents and testing. Posting untested slop will get you barred from contributing to the project.
+
+## Licence
+
+This project is released under the MIT licence:
+
+```
+Copyright ⓒ 2026 xdpirate
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the “Software”), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## Credits
+
+* Most of the code was written by [Claude](https://www.claude.ai/), using the Free version. 
+* Icon by xdpirate, adapted from [Joy Con Graphic by Kuzer2](https://www.realclipart.com/middle/m2i8m2K9d3K9K9m2_joy-con-graphic-by-kuzer2-joy-con/) and [403 Forbidden](https://www.realclipart.com/middle/m2i8H7b1m2Z5K9H7_zusammenfassung-kw37-vandalismussch%C3%A4den-403-forbidden/).
+* Inspired by [hid-mitm](https://github.com/jakibaki/hid-mitm), [MissionControl](https://github.com/ndeadly/MissionControl), and the incompetence of Nintendo in making a whole generation of controllers that cost €100 and readily break without attempting to fix it

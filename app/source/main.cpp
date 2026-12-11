@@ -1,0 +1,705 @@
+// DriftDenialNX configuration app (NRO). Draws straight into the libnx framebuffer
+// (software rendering, built-in bitmap font): no dependencies beyond libnx.
+//
+// Controls
+//   Up / Down      select row
+//   Left / Right   change value by 1   (L / R: by 5); on the Controller row: previous / next controller
+//   A              press the selected action / toggle
+//   Y              reset everything to off
+//   X              save to SD card
+//   ZL             open / close the diagnostics page (raw sticks, logging, sysmodule start)
+//   + / -          quit (asks if there are unsaved changes)
+#include <switch.h>
+#include <cstdio>
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
+#include <cstdint>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <dirent.h>
+
+#include "../../common/dz_config.hpp"
+#include "../../common/dz_filter.hpp"
+#include "font_data.h"
+
+namespace {
+
+constexpr int ScreenW = 1280, ScreenH = 720;
+
+enum Row { RowPad, RowLeft, RowRight, RowRescale, RowCopyAll, RowCount };
+enum DiagRow { DiagModule, DiagBoot, DiagLogging, DiagRowCount };
+
+constexpr uint32_t Rgb(uint32_t r, uint32_t g, uint32_t b) { return r | (g << 8) | (b << 16) | 0xFF000000u; }
+constexpr uint32_t ColBg     = Rgb(0x16, 0x18, 0x1E);
+constexpr uint32_t ColPanel  = Rgb(0x20, 0x23, 0x2C);
+constexpr uint32_t ColText   = Rgb(0xE8, 0xEA, 0xEF);
+constexpr uint32_t ColDim    = Rgb(0x8A, 0x90, 0x9E);
+constexpr uint32_t ColAccent = Rgb(0x2F, 0xB5, 0xF0);
+constexpr uint32_t ColDead   = Rgb(0xE5, 0x4B, 0x4B);
+constexpr uint32_t ColGood   = Rgb(0x4C, 0xCB, 0x7A);
+constexpr uint32_t ColWarn   = Rgb(0xF0, 0xB4, 0x3A);
+constexpr uint32_t ColSel    = Rgb(0x2B, 0x33, 0x44);
+
+u32 *g_px = nullptr;
+u32  g_stride = 0;  // in pixels
+
+inline void Blend(int x, int y, uint32_t col, int a) {
+    if (x < 0 || y < 0 || x >= ScreenW || y >= ScreenH || a <= 0) return;
+    u32 &d = g_px[y * g_stride + x];
+    if (a >= 255) { d = col; return; }
+    const int inv = 255 - a;
+    const uint32_t r = ((col & 0xFF) * a + (d & 0xFF) * inv) / 255;
+    const uint32_t g = (((col >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * inv) / 255;
+    const uint32_t b = (((col >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * inv) / 255;
+    d = Rgb(r, g, b);
+}
+
+void FillRect(int x, int y, int w, int h, uint32_t col, int a = 255) {
+    for (int j = y; j < y + h; j++) for (int i = x; i < x + w; i++) Blend(i, j, col, a);
+}
+
+// Anti-aliased disc (inner<=0) or ring.
+void Circle(float cx, float cy, float r, float thickness, uint32_t col, int alpha = 255) {
+    const int x0 = (int)(cx - r - 2), x1 = (int)(cx + r + 2), y0 = (int)(cy - r - 2), y1 = (int)(cy + r + 2);
+    for (int y = y0; y <= y1; y++) {
+        for (int x = x0; x <= x1; x++) {
+            const float d = std::sqrt((x + 0.5f - cx) * (x + 0.5f - cx) + (y + 0.5f - cy) * (y + 0.5f - cy));
+            float cover;
+            if (thickness <= 0) {
+                cover = r - d + 0.5f;
+            } else {
+                const float e = std::fabs(d - (r - thickness * 0.5f)) - thickness * 0.5f;
+                cover = 0.5f - e;
+            }
+            if (cover <= 0) continue;
+            if (cover > 1) cover = 1;
+            Blend(x, y, col, (int)(cover * alpha));
+        }
+    }
+}
+
+int TextWidth(const char *s, int scale = 1) { return (int)std::strlen(s) * FontW * scale; }
+
+void Text(int x, int y, const char *s, uint32_t col, int scale = 1) {
+    for (; *s; s++, x += FontW * scale) {
+        const unsigned c = (unsigned char)*s;
+        if (c < 32 || c > 126) continue;
+        const uint8_t *g = FontData[c - 32];
+        for (int j = 0; j < FontH; j++)
+            for (int i = 0; i < FontW; i++) {
+                const int a = g[j * FontW + i];
+                if (!a) continue;
+                for (int sy = 0; sy < scale; sy++)
+                    for (int sx = 0; sx < scale; sx++) Blend(x + i * scale + sx, y + j * scale + sy, col, a);
+            }
+    }
+}
+
+void TextCentered(int cx, int y, const char *s, uint32_t col, int scale = 1) {
+    Text(cx - TextWidth(s, scale) / 2, y, s, col, scale);
+}
+
+bool LoadFromSd(dz::Config &c) {
+    FILE *f = fopen(dz::ConfigPath, "r");
+    if (!f) return false;
+    char buf[1024];
+    const size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+    dz::ParseConfig(buf, n, c);
+    return true;
+}
+
+bool SaveToSd(const dz::Config &c) {
+    mkdir("sdmc:/config", 0777);
+    mkdir(dz::ConfigDir, 0777);
+
+    char buf[1024];
+    const size_t n = dz::FormatConfig(buf, sizeof(buf), c);
+
+    // Write a temp file and rename, so the sysmodule never reads a half-written config.
+    FILE *f = fopen(dz::ConfigTmp, "w");
+    if (!f) return false;
+    const bool wrote = (fwrite(buf, 1, n, f) == n) && (fflush(f) == 0);
+    fclose(f);
+    if (!wrote) return false;
+
+    remove(dz::ConfigPath);  // FAT rename() does not overwrite
+    return rename(dz::ConfigTmp, dz::ConfigPath) == 0;
+}
+
+// Connection to the sysmodule's tiny "dz:cfg" service. A ping tells it the app is open so it
+// hands out raw stick values; everything stays in memory (no SD card writes).
+Service g_dz;
+bool    g_dz_connected = false;
+
+void PingSysmodule(bool module_running) {
+    if (!module_running) {
+        if (g_dz_connected) { serviceClose(&g_dz); g_dz_connected = false; }
+        return;
+    }
+    if (!g_dz_connected) {
+        if (R_FAILED(smGetService(&g_dz, "dz:cfg"))) return;
+        g_dz_connected = true;
+    }
+    if (R_FAILED(serviceDispatch(&g_dz, 0))) {  // 0 = PreviewPing; failure: connection went away
+        serviceClose(&g_dz);
+        g_dz_connected = false;
+    }
+}
+
+bool SameConfig(const dz::Config &a, const dz::Config &b) {
+    if (a.rescale != b.rescale || a.logging != b.logging) return false;
+    for (int i = 0; i < dz::PadCount; i++) {
+        if (a.pad[i].left != b.pad[i].left || a.pad[i].right != b.pad[i].right) return false;
+    }
+    return true;
+}
+
+struct StickView { int32_t x, y; };
+
+void DrawStickPanel(int px, int py, int pw, const char *title, StickView s, int percent, uint32_t accent) {
+    FillRect(px, py, pw, 330, ColPanel);
+    TextCentered(px + pw / 2, py + 10, title, ColText, 1);
+
+    const float cx = px + pw / 2.0f, cy = py + 160.0f, R = 110.0f;
+    Circle(cx, cy, R, 0, Rgb(0x12, 0x14, 0x1A));
+    if (percent > 0) Circle(cx, cy, R * percent / 100.0f, 0, ColDead, 90);
+    Circle(cx, cy, R, 2, ColDim);
+    if (percent > 0) Circle(cx, cy, R * percent / 100.0f, 2, ColDead);
+    FillRect((int)cx - (int)R, (int)cy, (int)(2 * R), 1, ColDim, 70);
+    FillRect((int)cx, (int)cy - (int)R, 1, (int)(2 * R), ColDim, 70);
+
+    float fx = s.x / dz::StickMax, fy = s.y / dz::StickMax;
+    const float m = std::sqrt(fx * fx + fy * fy);
+    if (m > 1.0f) { fx /= m; fy /= m; }
+    Circle(cx + fx * R, cy - fy * R, 7, 0, accent);
+
+    const double mag = std::sqrt((double)s.x * s.x + (double)s.y * s.y);
+    char buf[96];
+    snprintf(buf, sizeof buf, "x %6d   y %6d   |%d%%|", (int)s.x, (int)s.y, (int)std::lround(mag / dz::StickMax * 100.0));
+    TextCentered((int)cx, py + 282, buf, ColDim);
+
+    const bool dead = percent > 0 && mag <= dz::StickMax * percent / 100.0;
+    TextCentered((int)cx, py + 303, percent == 0 ? "filter off" : (dead ? "games see: CENTERED" : "games see: active"),
+                 percent == 0 ? ColDim : (dead ? ColGood : ColWarn));
+}
+
+constexpr u64 ModuleProgramId = 0x00FF000044444E58ULL;
+
+// ---- Controllers ---------------------------------------------------------------------------
+// The selector lists the built-in / handheld controls first, then Player 1..8.
+// cfg index (dz::Config::pad[]) 8 = handheld, 0..7 = Player 1..8.
+constexpr int SelectorCount = dz::PadCount;
+int PadIndexForSelector(int s) { return s == 0 ? dz::PadHandheld : s - 1; }
+
+HidNpadIdType NpadIdFor(int pad_idx) {
+    return pad_idx == dz::PadHandheld ? HidNpadIdType_Handheld
+                                      : static_cast<HidNpadIdType>(HidNpadIdType_No1 + pad_idx);
+}
+
+// Human-readable description of what is connected to a controller slot.
+const char *StyleName(int pad_idx) {
+    const u32 st = hidGetNpadStyleSet(NpadIdFor(pad_idx));
+    if (st & HidNpadStyleTag_NpadHandheld) return "built-in / handheld";
+    if (st & HidNpadStyleTag_NpadFullKey)  return "Pro Controller";
+    if (st & HidNpadStyleTag_NpadJoyDual)  return "Joy-Con pair";
+    if (st & HidNpadStyleTag_NpadJoyLeft)  return "Joy-Con (L)";
+    if (st & HidNpadStyleTag_NpadJoyRight) return "Joy-Con (R)";
+    if (st & (HidNpadStyleTag_NpadSystem | HidNpadStyleTag_NpadSystemExt)) return "other controller";
+    return "not connected";
+}
+
+bool IsConnected(int pad_idx) { return hidGetNpadStyleSet(NpadIdFor(pad_idx)) != 0; }
+
+void PadTitle(char *out, size_t cap, int pad_idx) {
+    if (pad_idx == dz::PadHandheld) snprintf(out, cap, "Built-in controls / handheld mode");
+    else snprintf(out, cap, "Player %d  -  %s", pad_idx + 1, StyleName(pad_idx));
+}
+
+// Reads the raw stick positions of one controller slot, whatever its style is.
+bool ReadSticks(int pad_idx, StickView &l, StickView &r) {
+    const HidNpadIdType id = NpadIdFor(pad_idx);
+    const u32 st = hidGetNpadStyleSet(id);
+    if (st == 0) return false;
+    HidNpadHandheldState h; HidNpadFullKeyState f; HidNpadJoyDualState d; HidNpadJoyLeftState jl; HidNpadJoyRightState jr;
+    if ((st & HidNpadStyleTag_NpadHandheld) && hidGetNpadStatesHandheld(id, &h, 1) > 0) { l = {h.analog_stick_l.x, h.analog_stick_l.y}; r = {h.analog_stick_r.x, h.analog_stick_r.y}; return true; }
+    if ((st & HidNpadStyleTag_NpadFullKey)  && hidGetNpadStatesFullKey(id, &f, 1) > 0)  { l = {f.analog_stick_l.x, f.analog_stick_l.y}; r = {f.analog_stick_r.x, f.analog_stick_r.y}; return true; }
+    if ((st & HidNpadStyleTag_NpadJoyDual)  && hidGetNpadStatesJoyDual(id, &d, 1) > 0)  { l = {d.analog_stick_l.x, d.analog_stick_l.y}; r = {d.analog_stick_r.x, d.analog_stick_r.y}; return true; }
+    if ((st & HidNpadStyleTag_NpadJoyLeft)  && hidGetNpadStatesJoyLeft(id, &jl, 1) > 0) { l = {jl.analog_stick_l.x, jl.analog_stick_l.y}; r = {jl.analog_stick_r.x, jl.analog_stick_r.y}; return true; }
+    if ((st & HidNpadStyleTag_NpadJoyRight) && hidGetNpadStatesJoyRight(id, &jr, 1) > 0){ l = {jr.analog_stick_l.x, jr.analog_stick_l.y}; r = {jr.analog_stick_r.x, jr.analog_stick_r.y}; return true; }
+    return false;
+}
+
+// ---- Sysmodule control -----------------------------------------------------------------------
+bool g_module_running = false;
+bool g_module_state_unknown = false;
+u64  g_module_pid = 0;
+
+// Starts the sysmodule now (what Atmosphere does at boot). Returns the pm result.
+Result LaunchModule(u64 *pid_out) {
+    Result rc = pmshellInitialize();
+    if (R_FAILED(rc)) return rc;
+    NcmProgramLocation loc{};
+    loc.program_id = ModuleProgramId;
+    loc.storageID = NcmStorageId_None;
+    rc = pmshellLaunchProgram(0, &loc, pid_out);
+    pmshellExit();
+    return rc;
+}
+
+void ModuleResultText(char *out, size_t cap, const char *what, Result rc, u64 pid) {
+    if (R_SUCCEEDED(rc)) {
+        if (pid) snprintf(out, cap, "%s OK (pid %llu).", what, (unsigned long long)pid);
+        else     snprintf(out, cap, "%s OK.", what);
+    } else {
+        snprintf(out, cap, "%s FAILED: %04u-%04u (0x%x)", what, R_MODULE(rc) + 2000, R_DESCRIPTION(rc), (unsigned)rc);
+    }
+}
+
+// ---- Start at boot -----------------------------------------------------------------------------
+// Atmosphere starts the module at boot only if flags/boot2.flag exists; renaming it to boot2.flag.off
+// switches that off (and back on) without deleting anything.
+enum BootState { BootEnabled, BootDisabled, BootMissing };
+constexpr const char *BootFlagOn  = "sdmc:/atmosphere/contents/00FF000044444E58/flags/boot2.flag";
+constexpr const char *BootFlagOff = "sdmc:/atmosphere/contents/00FF000044444E58/flags/boot2.flag.off";
+
+BootState GetBootState() {
+    struct stat st;
+    if (stat(BootFlagOn, &st) == 0)  return BootEnabled;
+    if (stat(BootFlagOff, &st) == 0) return BootDisabled;
+    return BootMissing;
+}
+
+bool SetBootEnabled(bool enable) {
+    return enable ? rename(BootFlagOff, BootFlagOn) == 0 : rename(BootFlagOn, BootFlagOff) == 0;
+}
+
+// ---- Drawing ---------------------------------------------------------------------------------
+void DrawRow(int y, bool sel, const char *label, const char *value, int bar_percent, uint32_t value_col = 0) {
+    if (sel) FillRect(60, y, 1160, 34, ColSel);
+    if (sel) FillRect(60, y, 4, 34, ColAccent);
+    Text(80, y + 7, label, sel ? ColText : ColDim);
+    if (bar_percent >= 0) {
+        const int bx = 520, bw = 440;
+        FillRect(bx, y + 13, bw, 8, Rgb(0x12, 0x14, 0x1A));
+        FillRect(bx, y + 13, bw * bar_percent / dz::MaxPercent, 8, ColAccent);
+        Text(1000, y + 7, value, sel ? ColText : ColDim);
+    } else {
+        Text(520, y + 7, value, value_col ? value_col : (sel ? ColText : ColDim));
+    }
+}
+
+void DrawModuleStatus() {
+    const char *t; uint32_t col;
+    if (g_module_state_unknown) { t = "sysmodule: unknown (pm:dmnt unavailable)"; col = ColWarn; }
+    else if (g_module_running)  { t = "sysmodule: running";                        col = ColGood; }
+    else                        { t = "sysmodule: NOT running";                    col = ColDead; }
+    Text(480, 30, t, col);
+}
+
+bool ProcessRunning(u64 program_id, u64 *pid_out = nullptr) {
+    u64 pid = 0;
+    const bool ok = R_SUCCEEDED(pmdmntGetProcessId(&pid, program_id));
+    if (pid_out) *pid_out = ok ? pid : 0;
+    return ok;
+}
+
+void DrawDebugLine(int y, const char *name, bool ok, const HidAnalogStickState &l, const HidAnalogStickState &r) {
+    char b[160];
+    if (!ok) { snprintf(b, sizeof b, "%-22s no data", name); Text(60, y, b, ColDim); return; }
+    snprintf(b, sizeof b, "%-22s L(%6d,%6d)  R(%6d,%6d)", name, (int)l.x, (int)l.y, (int)r.x, (int)r.y);
+    Text(60, y, b, ColText);
+}
+
+// Modules Atmosphere should start at boot (atmosphere/contents/<id>/flags/boot2.flag) and whether
+// each one is running. Re-scanned about once a second (not every frame: it touches the SD card).
+struct FlaggedModule { char name[20]; u64 id; bool running; u64 pid; };
+constexpr int MaxFlagged = 10;
+FlaggedModule g_flagged[MaxFlagged];
+int  g_flagged_count = 0;
+bool g_flagged_readable = true;
+u64  g_flagged_scan_tick = 0;
+
+void ScanFlaggedModules(bool force) {
+    const u64 now = armGetSystemTick();
+    if (!force && g_flagged_scan_tick != 0 && armTicksToNs(now - g_flagged_scan_tick) < 1000000000ULL) return;
+    g_flagged_scan_tick = now;
+    g_flagged_count = 0;
+    DIR *d = opendir("sdmc:/atmosphere/contents");
+    g_flagged_readable = (d != nullptr);
+    if (!d) return;
+    while (dirent *e = readdir(d)) {
+        if (g_flagged_count >= MaxFlagged) break;
+        if (std::strlen(e->d_name) != 16) continue;
+        char path[160];
+        snprintf(path, sizeof path, "sdmc:/atmosphere/contents/%s/flags/boot2.flag", e->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        char *endp = nullptr;
+        const u64 id = strtoull(e->d_name, &endp, 16);
+        if (!endp || *endp != '\0') continue;
+        FlaggedModule &m = g_flagged[g_flagged_count++];
+        snprintf(m.name, sizeof m.name, "%s", e->d_name);
+        m.id = id;
+        m.pid = 0;
+        m.running = !g_module_state_unknown && ProcessRunning(id, &m.pid);
+    }
+    closedir(d);
+}
+
+void DrawFlaggedModules(int x, int y) {
+    Text(x, y, "Modules with boot2.flag on the SD card:", ColDim);
+    y += 26;
+    if (!g_flagged_readable) { Text(x, y, "(cannot read atmosphere/contents)", ColDim); return; }
+    for (int i = 0; i < g_flagged_count; i++) {
+        char b[512];
+        snprintf(b, sizeof b, "%s  %s", g_flagged[i].name, g_module_state_unknown ? "?" : (g_flagged[i].running ? "running" : "NOT running"));
+        Text(x, y, b, (!g_module_state_unknown && !g_flagged[i].running) ? ColWarn : ColText);
+        y += 22;
+    }
+    if (g_flagged_count == 0) Text(x, y, "(none found)", ColDead);
+}
+
+// Diagnostic snapshot for bug reports; only written while "Write log files" is on.
+void WriteAppLog(const dz::Config &c) {
+    if (!c.logging) return;
+    mkdir("sdmc:/config", 0777);
+    mkdir(dz::ConfigDir, 0777);
+    ScanFlaggedModules(true);
+    char path[160];
+    snprintf(path, sizeof path, "%s/app_log.txt", dz::ConfigDir);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    const u64 up = armTicksToNs(armGetSystemTick()) / 1000000000ULL;
+    fprintf(f, "DriftDenialNX app snapshot, %llu s after console boot\n", (unsigned long long)up);
+    fprintf(f, "sysmodule: %s", g_module_state_unknown ? "unknown (pm:dmnt unavailable)" : (g_module_running ? "running" : "NOT running"));
+    if (g_module_running) fprintf(f, " (pid %llu)", (unsigned long long)g_module_pid);
+    fprintf(f, "\nboot2 progress: dmnt %s, ngct %s, memlet %s\n",
+            ProcessRunning(0x010000000000000DULL) ? "yes" : "NO", ProcessRunning(0x0100000000000041ULL) ? "yes" : "NO",
+            ProcessRunning(0x0100000000000421ULL) ? "yes" : "NO");
+    fprintf(f, "\nmodules with boot2.flag (directory order):\n");
+    for (int i = 0; i < g_flagged_count; i++) fprintf(f, "  %s  %s (pid %llu)\n", g_flagged[i].name, g_flagged[i].running ? "running" : "NOT running", (unsigned long long)g_flagged[i].pid);
+    {
+        static const struct { const char *n; u64 id; } ref[] = {
+            {"dmnt", 0x010000000000000DULL}, {"memlet", 0x0100000000000421ULL}, {"qlaunch", 0x0100000000001000ULL},
+            {"overlayDisp", 0x010000000000100DULL}, {"hid", 0x0100000000000815ULL}, {"fatal", 0x0100000000000034ULL},
+        };
+        fprintf(f, "\nreference process ids (a gap in the numbers = a process that started and exited):\n");
+        for (const auto &r : ref) { u64 pid = 0; const bool ok = ProcessRunning(r.id, &pid); fprintf(f, "  %-12s %s pid %llu\n", r.n, ok ? "running" : "not running", (unsigned long long)pid); }
+    }
+    if (!g_flagged_readable) fprintf(f, "  (cannot read atmosphere/contents)\n");
+    {
+        // Atmosphere's boot2 walks this directory entry by entry and stops at the first entry it
+        // cannot read, so the full listing (in the order the walk sees it) matters.
+        fprintf(f, "\natmosphere/contents entries in directory order (F = has flags/boot2.flag):\n");
+        DIR *cd = opendir("sdmc:/atmosphere/contents");
+        if (!cd) fprintf(f, "  (cannot open)\n");
+        else {
+            int n = 0;
+            while (dirent *e = readdir(cd)) {
+                char fp[200];
+                snprintf(fp, sizeof fp, "sdmc:/atmosphere/contents/%.40s/flags/boot2.flag", e->d_name);
+                struct stat fst;
+                const bool flagged = stat(fp, &fst) == 0;
+                fprintf(f, "  %2d %c %s%s [len %u, type %u]\n", n, flagged ? 'F' : ' ', e->d_name,
+                        e->d_type == DT_DIR ? "" : "  (NOT a directory)", (unsigned)std::strlen(e->d_name), (unsigned)e->d_type);
+                if (++n >= 80) { fprintf(f, "  ...\n"); break; }
+            }
+            closedir(cd);
+        }
+    }
+    fprintf(f, "\nstart at boot: %s\n", GetBootState() == BootEnabled ? "enabled" : (GetBootState() == BootDisabled ? "disabled (boot2.flag.off)" : "MISSING"));
+    fprintf(f, "boot2.flag of this module: ");
+    struct stat st;
+    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/00FF000044444E58/flags/boot2.flag");
+    fprintf(f, "%s\n", stat(path, &st) == 0 ? "present" : "MISSING");
+    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/00FF000044444E58/exefs.nsp");
+    fprintf(f, "exefs.nsp: %s (%lld bytes)\n", stat(path, &st) == 0 ? "present" : "MISSING", (long long)(stat(path, &st) == 0 ? st.st_size : 0));
+    snprintf(path, sizeof path, "sdmc:/atmosphere/contents/00FF000044444E58/mitm.lst");
+    fprintf(f, "mitm.lst: %s\n", stat(path, &st) == 0 ? "present (should NOT be)" : "absent");
+    snprintf(path, sizeof path, "%s/startup.txt", dz::ConfigDir);
+    fprintf(f, "startup.txt: %s\n", stat(path, &st) == 0 ? "present" : "absent");
+    fprintf(f, "\ncontrollers:\n");
+    for (int i = 0; i < SelectorCount; i++) {
+        const int idx = PadIndexForSelector(i);
+        char t[96]; PadTitle(t, sizeof t, idx);
+        fprintf(f, "  %-44s deadzone L %d%% R %d%%\n", t, c.pad[idx].left, c.pad[idx].right);
+    }
+    fclose(f);
+}
+
+void DrawDiagnostics(const dz::Config &c, int dsel, bool dirty, const char *status) {
+    FillRect(0, 0, ScreenW, ScreenH, ColBg);
+    Text(60, 22, "Diagnostics", ColText, 2);
+    DrawModuleStatus();
+    if (dirty) Text(1220 - TextWidth("unsaved changes"), 30, "unsaved changes", ColWarn);
+
+    char v[96];
+    if (g_module_state_unknown)  snprintf(v, sizeof v, "unknown");
+    else if (g_module_running)   snprintf(v, sizeof v, "running (pid %llu)", (unsigned long long)g_module_pid);
+    else                         snprintf(v, sizeof v, "not running  -  A: start");
+    DrawRow(80, dsel == DiagModule, "Sysmodule", v, -1, g_module_running ? ColGood : ColDead);
+    {
+        const BootState bs = GetBootState();
+        const char *bv = bs == BootEnabled  ? "enabled  -  A: disable (takes effect after a reboot)"
+                       : bs == BootDisabled ? "disabled  -  A: enable (takes effect after a reboot)"
+                                            : "not installed (no boot2.flag found)";
+        DrawRow(120, dsel == DiagBoot, "Start at boot", bv, -1, bs == BootEnabled ? ColGood : (bs == BootDisabled ? ColWarn : ColDead));
+    }
+    DrawRow(160, dsel == DiagLogging, "Write log files (boot.txt, log.txt, ...)", c.logging ? "on  (press X to save)" : "off", -1, c.logging ? ColWarn : 0);
+
+    Text(60, 206, "A running sysmodule cannot be stopped safely (the system would crash). To turn it off, disable", ColDim);
+    Text(60, 228, "\"Start at boot\" and reboot. Logging writes to the SD card, so leave it off unless you chase a problem.", ColDim);
+
+    // Raw sticks of every style, for the first player slot and the built-in controls.
+    Text(60, 270, "Raw sticks (before filtering)", ColDim);
+    int y = 300;
+    HidNpadHandheldState h; HidNpadFullKeyState f; HidNpadJoyDualState d; HidNpadJoyLeftState jl; HidNpadJoyRightState jr;
+    bool ok;
+    ok = hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &h, 1) > 0;
+    DrawDebugLine(y, "Handheld", ok, h.analog_stick_l, h.analog_stick_r); y += 28;
+    ok = hidGetNpadStatesFullKey(HidNpadIdType_No1, &f, 1) > 0;
+    DrawDebugLine(y, "Player 1  Pro Controller", ok, f.analog_stick_l, f.analog_stick_r); y += 28;
+    ok = hidGetNpadStatesJoyDual(HidNpadIdType_No1, &d, 1) > 0;
+    DrawDebugLine(y, "Player 1  Joy-Con pair", ok, d.analog_stick_l, d.analog_stick_r); y += 28;
+    ok = hidGetNpadStatesJoyLeft(HidNpadIdType_No1, &jl, 1) > 0;
+    DrawDebugLine(y, "Player 1  Joy-Con (L)", ok, jl.analog_stick_l, jl.analog_stick_r); y += 28;
+    ok = hidGetNpadStatesJoyRight(HidNpadIdType_No1, &jr, 1) > 0;
+    DrawDebugLine(y, "Player 1  Joy-Con (R)", ok, jr.analog_stick_l, jr.analog_stick_r); y += 28;
+
+    ScanFlaggedModules(false);
+    DrawFlaggedModules(700, 270);
+    y += 20;
+    Text(60, y, "Connected controllers:", ColDim); y += 26;
+    for (int i = 0; i < SelectorCount; i++) {
+        const int idx = PadIndexForSelector(i);
+        char t[96]; PadTitle(t, sizeof t, idx);
+        char b[160];
+        snprintf(b, sizeof b, "%-44s deadzone L %d%%  R %d%%", t, c.pad[idx].left, c.pad[idx].right);
+        if (IsConnected(idx)) { Text(80, y, b, ColText); y += 22; }
+    }
+
+    if (status[0]) Text(60, 626, status, ColWarn);
+    Text(60, 656, "Up/Down select   A activate   X save   ZL back   +/- quit", ColDim);
+}
+
+void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks) {
+    FillRect(0, 0, ScreenW, ScreenH, ColBg);
+    Text(60, 22, "DriftDenialNX", ColText, 2);
+    DrawModuleStatus();
+    if (dirty) Text(1220 - TextWidth("unsaved changes"), 30, "unsaved changes", ColWarn);
+
+    const int idx = PadIndexForSelector(psel);
+    const dz::PadConfig &pc = c.pad[idx];
+    DrawStickPanel(60, 66, 560, "LEFT STICK (live, unfiltered here)", l, pc.left, ColAccent);
+    DrawStickPanel(660, 66, 560, "RIGHT STICK (live, unfiltered here)", r, pc.right, ColAccent);
+    if (!have_sticks) TextCentered(ScreenW / 2, 380, "no controller connected in this slot", ColWarn);
+
+    char v[128], t[96];
+    PadTitle(t, sizeof t, idx);
+    snprintf(v, sizeof v, "<  %s  >", t);
+    DrawRow(402, sel == RowPad, "Controller", v, -1, IsConnected(idx) ? ColGood : ColDim);
+    if (pc.left)  snprintf(v, sizeof v, "%d%%", pc.left);  else snprintf(v, sizeof v, "off");
+    DrawRow(440, sel == RowLeft, "Left stick deadzone", v, pc.left);
+    if (pc.right) snprintf(v, sizeof v, "%d%%", pc.right); else snprintf(v, sizeof v, "off");
+    DrawRow(478, sel == RowRight, "Right stick deadzone", v, pc.right);
+    DrawRow(516, sel == RowRescale, "Smooth edge (rescale, all controllers)", c.rescale ? "on" : "off", -1);
+    DrawRow(554, sel == RowCopyAll, "Copy these deadzones to ALL controllers", "press A", -1);
+
+    // One-line overview of everything that is configured.
+    char sum[200] = "Active:";
+    for (int i = 0; i < SelectorCount; i++) {
+        const int k = PadIndexForSelector(i);
+        if (c.pad[k].left == 0 && c.pad[k].right == 0) continue;
+        char e[40];
+        if (k == dz::PadHandheld) snprintf(e, sizeof e, "  built-in %d/%d", c.pad[k].left, c.pad[k].right);
+        else snprintf(e, sizeof e, "  P%d %d/%d", k + 1, c.pad[k].left, c.pad[k].right);
+        if (strlen(sum) + strlen(e) < sizeof(sum)) strcat(sum, e);
+    }
+    if (strcmp(sum, "Active:") == 0) strcpy(sum, "No filters active (every controller is off).");
+    Text(60, 598, sum, ColDim);
+
+    if (status[0]) Text(60, 624, status, ColWarn);
+    Text(60, 654, "Up/Down select   Left/Right change (L/R +-5)   A press   Y reset all   X save   ZL diagnostics   +/- quit", ColDim);
+    Text(60, 680, "Range: off or 1-50%. Drift usually needs 1-5%. Joy-Cons / Pro Controllers use their Player slot.", ColDim);
+}
+
+int WrapSel(int v, int n) { return ((v % n) + n) % n; }
+
+}  // namespace
+
+int main(int argc, char **argv) {
+    (void)argc; (void)argv;
+    // Support all 8 player slots (plus handheld) so every connected controller can be shown.
+    padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+
+    bool pm_ok = R_SUCCEEDED(pmdmntInitialize());
+    bool diag_page = false;
+
+    Framebuffer fb;
+    framebufferCreate(&fb, nwindowGetDefault(), ScreenW, ScreenH, PIXEL_FORMAT_RGBA_8888, 2);
+    framebufferMakeLinear(&fb);
+
+    dz::Config cfg;
+    dz::Config saved;
+    char status[120] = "";
+    if (LoadFromSd(cfg)) { snprintf(status, sizeof status, "Loaded settings from SD card."); }
+    else                 { snprintf(status, sizeof status, "No saved settings yet (filters off)."); }
+    saved = cfg;
+
+    bool app_log_written = false;
+    int sel = 0, dsel = 0;
+    int psel = 0;               // selector index (0 = built-in)
+    bool psel_chosen = false;   // picked a default (first connected controller) yet?
+    bool confirm_quit = false;
+    u64 last_tick_write = 0;
+    int exit_countdown = -1;    // frames until the app closes itself after stopping the sysmodule
+
+    while (appletMainLoop()) {
+        padUpdate(&pad);
+        const u64 down = padGetButtonsDown(&pad);
+
+        if (!pm_ok) g_module_state_unknown = true;
+        if (pm_ok) {
+            u64 pid = 0;
+            g_module_running = R_SUCCEEDED(pmdmntGetProcessId(&pid, ModuleProgramId));
+            g_module_pid = g_module_running ? pid : 0;
+        }
+
+        if (!app_log_written) { app_log_written = true; WriteAppLog(cfg); }
+
+        // Start on the first connected controller (built-in controls win), once.
+        if (!psel_chosen) {
+            for (int i = 0; i < SelectorCount; i++) {
+                if (IsConnected(PadIndexForSelector(i))) { psel = i; psel_chosen = true; break; }
+            }
+        }
+
+        if (exit_countdown >= 0) {
+            if (--exit_countdown < 0) break;
+        } else {
+            if (down & HidNpadButton_ZL) { diag_page = !diag_page; confirm_quit = false; if (diag_page) WriteAppLog(cfg); }
+
+            if (diag_page) {
+                if (down & HidNpadButton_Up)   dsel = WrapSel(dsel - 1, DiagRowCount);
+                if (down & HidNpadButton_Down) dsel = WrapSel(dsel + 1, DiagRowCount);
+                if (down & HidNpadButton_A) {
+                    if (dsel == DiagLogging) {
+                        cfg.logging = !cfg.logging;
+                        WriteAppLog(cfg);
+                    } else if (dsel == DiagBoot) {
+                        const BootState bs = GetBootState();
+                        if (bs == BootMissing) {
+                            snprintf(status, sizeof status, "No boot2.flag found for the sysmodule. Reinstall it into atmosphere/contents.");
+                        } else if (SetBootEnabled(bs == BootDisabled)) {
+                            snprintf(status, sizeof status, bs == BootDisabled ? "Start at boot ENABLED. Reboot to apply." : "Start at boot DISABLED. Reboot to apply.");
+                            WriteAppLog(cfg);
+                        } else {
+                            snprintf(status, sizeof status, "Could not rename the boot flag on the SD card.");
+                        }
+                    } else if (dsel == DiagModule) {
+                        if (g_module_state_unknown) {
+                            snprintf(status, sizeof status, "Cannot control the sysmodule (pm:dmnt unavailable).");
+                        } else if (g_module_running) {
+                            // Stopping is deliberately not offered: Atmosphere's service manager keeps a
+                            // session to every mitm module and aborts (console crash) on the next lookup of
+                            // the mitm'd service after that module is terminated.
+                            snprintf(status, sizeof status, "Cannot stop it safely (the system would crash). Disable \"Start at boot\" and reboot instead.");
+                        } else {
+                            u64 pid = 0;
+                            const Result rc = LaunchModule(&pid);
+                            ModuleResultText(status, sizeof status, "Start", rc, pid);
+                            WriteAppLog(cfg);
+                        }
+                    }
+                }
+            } else {
+                if (down & HidNpadButton_Up)   sel = WrapSel(sel - 1, RowCount);
+                if (down & HidNpadButton_Down) sel = WrapSel(sel + 1, RowCount);
+
+                int delta = 0;
+                if (down & HidNpadButton_Left)  delta = -1;
+                if (down & HidNpadButton_Right) delta = +1;
+                if (down & HidNpadButton_L)     delta = -5;
+                if (down & HidNpadButton_R)     delta = +5;
+
+                dz::PadConfig &pc = cfg.pad[PadIndexForSelector(psel)];
+                if (delta != 0) {
+                    confirm_quit = false;
+                    if (sel == RowPad) {
+                        psel = WrapSel(psel + (delta < 0 ? -1 : 1), SelectorCount);
+                    } else if (sel == RowLeft || sel == RowRight) {
+                        int &p = (sel == RowLeft) ? pc.left : pc.right;
+                        p += delta;
+                        if (p < 0) p = 0;
+                        if (p > dz::MaxPercent) p = dz::MaxPercent;
+                    } else if (sel == RowRescale) {
+                        cfg.rescale = !cfg.rescale;
+                    }
+                }
+                if (down & HidNpadButton_A) {
+                    confirm_quit = false;
+                    if (sel == RowRescale) cfg.rescale = !cfg.rescale;
+                    else if (sel == RowPad) psel = WrapSel(psel + 1, SelectorCount);
+                    else if (sel == RowCopyAll) {
+                        const dz::PadConfig src = pc;
+                        for (int i = 0; i < dz::PadCount; i++) cfg.pad[i] = src;
+                        snprintf(status, sizeof status, "Copied %d%% / %d%% to every controller. Press X to save.", src.left, src.right);
+                    }
+                }
+                if (down & HidNpadButton_Y) {
+                    const bool keep_logging = cfg.logging;
+                    cfg = dz::Config{};
+                    cfg.logging = keep_logging;
+                    status[0] = '\0';
+                    confirm_quit = false;
+                }
+            }
+
+            if (down & HidNpadButton_X) {
+                if (SaveToSd(cfg)) {
+                    saved = cfg;
+                    snprintf(status, sizeof status, "Saved. The sysmodule applies it within a second.");
+                } else {
+                    snprintf(status, sizeof status, "SAVE FAILED (is the SD card writable?)");
+                }
+                confirm_quit = false;
+            }
+
+            if (down & (HidNpadButton_Plus | HidNpadButton_Minus)) {
+                if (SameConfig(cfg, saved) || confirm_quit) break;
+                confirm_quit = true;
+                snprintf(status, sizeof status, "Unsaved changes! Press +/- again to quit anyway, X to save.");
+            }
+        }
+
+        // Tell the sysmodule we are open so it passes raw input through (~4x/second).
+        const u64 now = armGetSystemTick();
+        if (last_tick_write == 0 || armTicksToNs(now - last_tick_write) > 250000000ULL) {
+            PingSysmodule(g_module_running);
+            last_tick_write = now;
+        }
+
+        // Sticks of the selected controller.
+        StickView l{}, r{};
+        const bool have_sticks = ReadSticks(PadIndexForSelector(psel), l, r);
+
+        u32 stride_bytes;
+        g_px = static_cast<u32 *>(framebufferBegin(&fb, &stride_bytes));
+        g_stride = stride_bytes / 4;
+        const bool dirty_now = !SameConfig(cfg, saved);
+        if (diag_page) DrawDiagnostics(cfg, dsel, dirty_now, status);
+        else           DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks);
+        framebufferEnd(&fb);
+    }
+
+    if (g_dz_connected) serviceClose(&g_dz);
+
+    framebufferClose(&fb);
+    if (pm_ok) pmdmntExit();
+    return 0;
+}
