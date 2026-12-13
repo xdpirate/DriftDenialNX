@@ -9,6 +9,8 @@ namespace ams::dzrt {
 struct Settings {
     int  left[::dz::PadCount];
     int  right[::dz::PadCount];
+    int  sat_left[::dz::PadCount];
+    int  sat_right[::dz::PadCount];
     bool rescale;
     bool passthrough;  // config app is open -> hand out raw input
 };

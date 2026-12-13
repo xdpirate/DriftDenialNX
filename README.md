@@ -4,13 +4,13 @@
 
 ![App screenshot](screenshot.jpg)
 
-Worn and defective analogue sticks can report small movements even when you are not touching them (commonly known as "drift"), which makes characters walk and cameras spin by themselves without any input. DriftDenialNX adds a configurable deadzone to each stick of each controller, so the small unwanted movements are filtered out before the game receives them. It runs in the background on homebrewed consoles running [Atmosphere](https://github.com/Atmosphere-NX/Atmosphere), works in games and homebrew, and you configure it with a small app.
+Worn or defective analogue sticks can report small movements even when you are not touching them (commonly known as "drift"), which makes characters walk and cameras spin by themselves without any input. DriftDenialNX adds a configurable deadzone to each stick of each controller, so the small unwanted movements are filtered out before the game receives them. It runs in the background on homebrewed consoles running [Atmosphere](https://github.com/Atmosphere-NX/Atmosphere), works in games and homebrew, and you configure it with a small app.
 
 **Download the latest release from [releases](https://github.com/xdpirate/DriftDenialNX/releases/latest)!**
 
 ## Features
 
-* Set a deadzone from 1 to 50 % separately for the left and right stick.
+* Set a deadzone from 1 to 50% separately for the left and right stick.
 * Settings are per controller: the console's built-in controls (Switch Lite or handheld mode), Joy-Cons (single or as a pair) and Pro Controllers, for Players 1 to 8.
 * A live preview shows exactly where your stick is and what the game will see.
 * Changes apply immediately, no reboot needed.
@@ -21,7 +21,9 @@ Tested and working on:
 * Switch Lite (built-in sticks) with Atmosphere 1.12.2 and firmware 23.5.0.
 * Switch V1 (handheld mode and Joy-Cons over BT) with Atmopshere 1.12.2 on firmwares 20.5.0 and 23.5.0
 
-Keep in mind that a software solution such as this merely *hides* the drift, it does not repair the stick. If the drift gets worse, or exceeds the limits of the program, you should either [change out the stick module](https://www.ifixit.com/Guide/Left+Joy-Con+Joystick+Replacement/113182), or buy a new one (buy a quality 3rd party controller such as an 8bitdo controller, to avoid having the same problem down the line in 6 months).
+Keep in mind that a software solution such as this merely *hides* the drift, it does not repair the stick. If the drift gets worse, or exceeds the limits of the program, you should either [change out the stick module](https://www.ifixit.com/Guide/Left+Joy-Con+Joystick+Replacement/113182), or buy a new one. 
+
+If you have to buy a new one, I urge you to buy a quality 3rd party controller (such as one from 8bitdo), to avoid having the same problem down the line in 6 months, and to avoid supporting manufacturers that release defective products.
 
 ## Install
 
@@ -32,11 +34,9 @@ Keep in mind that a software solution such as this merely *hides* the drift, it 
 
 1. Start **DriftDenialNX** from the Homebrew Menu.
 2. Choose the controller you want to set up in the **Controller** row.
-3. Look at the stick preview. If the dot sits off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
-5. Press **X** to save. That is all: games now see the filtered input. No reboot is needed. Press + or the Home button to exit
+3. Look at the live stick view. If the dot(s) sits off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
+5. Press **X** to save. That is all: games now see the filtered input. Press + or the Home button to exit
 6. Play on with no drift!
-
-While the app is open, input is passed through unfiltered so the preview shows the true stick position (the red ring is your deadzone). Filtering starts again about a second after you close the app.
 
 ### Controls in the app
 
@@ -45,15 +45,17 @@ While the app is open, input is passed through unfiltered so the preview shows t
 | Up / Down | select a row |
 | Left / Right | change value |
 | L / R | change value by 5 |
-| A | press or toggle the selected row |
+| A | confirm |
 | X | save |
-| Y | reset every deadzone to off |
+| Y | reset settings |
 | ZL | open diagnostics page |
 | ZR | open options page |
-| + / - | quit |
+| - | toggle stick preview |
+| + | quit |
 
 Other settings on the main page:
 
+* **Saturation point**: controls how far a stick has to be pushed before it reaches its maximum value. At 0%, any movement outside the deadzone is full deflection, at 100% it functions like normal. It's configurable per controller/slot. Stick previews show a green ring at the saturation point (if it's below 100%)
 * **Smooth edge**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off.
 * **Copy these deadzones to ALL controllers**: handy if you use several controllers with the same problem.
 
@@ -66,27 +68,13 @@ This page shows diagnostic information used for troubleshooting.
 ### Options page (ZR)
 
 * **Sysmodule**: shows whether the module is running and its process ID. Press **A** to start it if it is not running.
-* **Start at boot**: press **A** to turn the automatic start on or off, and takes effect after a reboot.
+* **Start at boot**: press **A** to turn the automatic start on or off (takes effect after a reboot).
 * **Write log files**: off by default. When on, the module and the app write log files to `sdmc:/config/DriftDenialNX`, to help with troubleshooting. Leave this off normally, because it writes to the SD card.
 * **Theme**: dark mode, light mode, and custom theme. Pressing **A** on the `Custom` option will open up a dialogue box where you can define custom colours. You can also define them in `smdc:/config/DriftDenialNX/config.ini`.
 
 The module cannot be stopped while the console is running: Atmosphere's service manager would crash the console the next time anything uses controller input. To turn it off, set **Start at boot** to disabled, and reboot.
 
-### Config file
-
-The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is automatically generated by the app:
-
-```
-[general]
-rescale=1
-logging=0
-[deadzone]
-handheld_left=3
-handheld_right=0
-p1_left=2
-p1_right=2
-...
-```
+The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is automatically generated by the app.
 
 ## Troubleshooting
 
@@ -160,7 +148,7 @@ man-in-the-middle (MITM) of `hid`. For each game or homebrew client it:
 All other `hid` commands are forwarded untouched. The Home menu, overlays and other system
 modules are not intercepted.
 
-The app tells the module "I am open" through a tiny in-memory IPC service (`dz:cfg`), so
+The app communicates with the sysmodule through a tiny in-memory IPC service (`dz:cfg`), so
 no files are written while you use it.
 
 ### Implementation notes

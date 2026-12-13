@@ -38,4 +38,24 @@ inline void ApplyDeadzone(int32_t &x, int32_t &y, int percent, bool rescale) {
     y = static_cast<int32_t>(std::lround(fy * k));
 }
 
+// Saturation point ("max zone"): how far the stick must be pushed before it reads full deflection.
+// Applied AFTER the deadzone, to the magnitude that is left (radial, direction preserved).
+//   percent : 100 = off (no change); 50 = half travel already reads 100 %; 0 = any movement reads 100 %.
+// A stick that is exactly centered (e.g. swallowed by the deadzone) stays centered.
+inline void ApplySaturation(int32_t &x, int32_t &y, int percent) {
+    if (percent >= 100) return;
+
+    const float fx = static_cast<float>(x);
+    const float fy = static_cast<float>(y);
+    const float mag = std::sqrt(fx * fx + fy * fy);
+    if (mag <= 0.0f) return;
+
+    const float sat = StickMax * static_cast<float>(percent < 0 ? 0 : percent) / 100.0f;
+    float out = (sat <= 0.0f) ? StickMax : mag / sat * StickMax;
+    if (out > StickMax) out = StickMax;
+    const float k = out / mag;
+    x = static_cast<int32_t>(std::lround(fx * k));
+    y = static_cast<int32_t>(std::lround(fy * k));
+}
+
 }  // namespace dz

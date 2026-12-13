@@ -5,11 +5,12 @@
 //   Up / Down      select row
 //   Left / Right   change value by 1   (L / R: by 5); on the Controller row: previous / next controller
 //   A              press the selected action / toggle
-//   Y              reset the deadzones to off (keeps logging and theme)
+//   Y              reset deadzones and saturation (keeps logging and theme)
 //   X              save to SD card
 //   ZL             open / close the diagnostics page (raw sticks, connected controllers, modules)
 //   ZR             open / close the options page (sysmodule start, start at boot, logging, theme)
-//   + / -          quit (asks if there are unsaved changes)
+//   -              toggle the stick previews between live input and "what the game sees"
+//   +              quit (asks if there are unsaved changes)
 #include <switch.h>
 #include <cstdio>
 #include <cstring>
@@ -28,7 +29,7 @@ namespace {
 
 constexpr int ScreenW = 1280, ScreenH = 720;
 
-enum Row { RowPad, RowLeft, RowRight, RowRescale, RowCopyAll, RowCount };
+enum Row { RowPad, RowLeft, RowRight, RowSatLeft, RowSatRight, RowRescale, RowCopyAll, RowCount };
 enum OptRow { OptModule, OptBoot, OptLogging, OptTheme, OptRowCount };
 enum Page { PageMain, PageDiag, PageOptions };
 
@@ -170,22 +171,36 @@ bool SameConfig(const dz::Config &a, const dz::Config &b) {
         if (a.custom[k] != b.custom[k]) return false;
     }
     for (int i = 0; i < dz::PadCount; i++) {
-        if (a.pad[i].left != b.pad[i].left || a.pad[i].right != b.pad[i].right) return false;
+        if (a.pad[i].left != b.pad[i].left || a.pad[i].right != b.pad[i].right || a.pad[i].sat_left != b.pad[i].sat_left || a.pad[i].sat_right != b.pad[i].sat_right) return false;
     }
     return true;
 }
 
 struct StickView { int32_t x, y; };
 
-void DrawStickPanel(int px, int py, int pw, const char *title, StickView s, int percent, uint32_t accent) {
+// preview = false: the live stick as the hardware reports it. preview = true: what games will see with the
+// chosen deadzone / smooth edge / saturation point (the "games see" label always judges the raw stick).
+void DrawStickPanel(int px, int py, int pw, const char *title, StickView raw, int percent, int saturation, bool rescale, bool preview, uint32_t accent) {
+    StickView s = raw;
+    if (preview) {
+        dz::ApplyDeadzone(s.x, s.y, percent, rescale);
+        dz::ApplySaturation(s.x, s.y, saturation);
+    }
     FillRect(px, py, pw, 330, ColPanel);
-    TextCentered(px + pw / 2, py + 10, title, ColText, 1);
+    TextCentered(px + pw / 2, py + 10, title, preview ? ColWarn : ColGood, 1);   // live = green, preview = orange
 
     const float cx = px + pw / 2.0f, cy = py + 160.0f, R = 110.0f;
     Circle(cx, cy, R, 0, ColField);
     if (percent > 0) Circle(cx, cy, R * percent / 100.0f, 0, ColDead, 90);
     Circle(cx, cy, R, 2, ColDim);
     if (percent > 0) Circle(cx, cy, R * percent / 100.0f, 2, ColDead);
+    if (saturation < dz::MaxSaturation) {
+        // Where the filtered stick reaches full deflection: with "smooth edge" the saturation point is
+        // measured in the travel left after the deadzone, without it in raw travel.
+        const float d = percent / 100.0f, sp = saturation / 100.0f;
+        const float rr = rescale ? d + sp * (1.0f - d) : sp;
+        Circle(cx, cy, R * rr, 2, ColGood);
+    }
     FillRect((int)cx - (int)R, (int)cy, (int)(2 * R), 1, ColDim, 70);
     FillRect((int)cx, (int)cy - (int)R, 1, (int)(2 * R), ColDim, 70);
 
@@ -195,11 +210,12 @@ void DrawStickPanel(int px, int py, int pw, const char *title, StickView s, int 
     Circle(cx + fx * R, cy - fy * R, 7, 0, accent);
 
     const double mag = std::sqrt((double)s.x * s.x + (double)s.y * s.y);
+    const double raw_mag = std::sqrt((double)raw.x * raw.x + (double)raw.y * raw.y);
     char buf[96];
     snprintf(buf, sizeof buf, "x %6d   y %6d   |%d%%|", (int)s.x, (int)s.y, (int)std::lround(mag / dz::StickMax * 100.0));
     TextCentered((int)cx, py + 282, buf, ColDim);
 
-    const bool dead = percent > 0 && mag <= dz::StickMax * percent / 100.0;
+    const bool dead = percent > 0 && raw_mag <= dz::StickMax * percent / 100.0;
     TextCentered((int)cx, py + 303, percent == 0 ? "filter off" : (dead ? "games see: CENTERED" : "games see: active"),
                  percent == 0 ? ColDim : (dead ? ColGood : ColWarn));
 }
@@ -295,14 +311,14 @@ bool SetBootEnabled(bool enable) {
 }
 
 // ---- Drawing ---------------------------------------------------------------------------------
-void DrawRow(int y, bool sel, const char *label, const char *value, int bar_percent, uint32_t value_col = 0) {
+void DrawRow(int y, bool sel, const char *label, const char *value, int bar_percent, uint32_t value_col = 0, int bar_max = dz::MaxPercent) {
     if (sel) FillRect(60, y, 1160, 34, ColSel);
     if (sel) FillRect(60, y, 4, 34, ColAccent);
     Text(80, y + 7, label, sel ? ColText : ColDim);
     if (bar_percent >= 0) {
         const int bx = 520, bw = 440;
         FillRect(bx, y + 13, bw, 8, ColField);
-        FillRect(bx, y + 13, bw * bar_percent / dz::MaxPercent, 8, ColAccent);
+        FillRect(bx, y + 13, bw * bar_percent / bar_max, 8, ColAccent);
         Text(1000, y + 7, value, sel ? ColText : ColDim);
     } else {
         Text(520, y + 7, value, value_col ? value_col : (sel ? ColText : ColDim));
@@ -443,7 +459,7 @@ void WriteAppLog(const dz::Config &c) {
     for (int i = 0; i < SelectorCount; i++) {
         const int idx = PadIndexForSelector(i);
         char t[96]; PadTitle(t, sizeof t, idx);
-        fprintf(f, "  %-44s deadzone L %d%% R %d%%\n", t, c.pad[idx].left, c.pad[idx].right);
+        fprintf(f, "  %-44s deadzone L %d%% R %d%%, saturation L %d%% R %d%%\n", t, c.pad[idx].left, c.pad[idx].right, c.pad[idx].sat_left, c.pad[idx].sat_right);
     }
     fclose(f);
 }
@@ -483,7 +499,7 @@ void DrawDiagnostics(const dz::Config &c, bool dirty, const char *status) {
     }
 
     if (status[0]) Text(60, 626, status, ColWarn);
-    Text(60, 656, "ZL back   ZR options   X save   +/- quit", ColDim);
+    Text(60, 656, "ZL back   ZR options   X save   + quit", ColDim);
 }
 
 const char *const ThemeModeLabel[dz::ThemeModeCount] = {"Dark", "Light", "Custom"};
@@ -519,7 +535,7 @@ void DrawOptions(const dz::Config &c, int osel, bool dirty, const char *status) 
     Text(60, 334, "The theme and custom colours are stored in config.ini when you press X.", ColDim);
 
     if (status[0]) Text(60, 626, status, ColWarn);
-    Text(60, 656, "Up/Down select   A activate   Left/Right theme   X save   ZR back   ZL diagnostics   +/- quit", ColDim);
+    Text(60, 656, "Up/Down select   A activate   Left/Right theme   X save   ZR back   ZL diagnostics   + quit", ColDim);
 }
 
 // ---- Custom colour editor (modal) ---------------------------------------------------------------
@@ -590,17 +606,17 @@ void DrawEditor(const Editor &e) {
     Text(mx + 30, my + mh - 30, "Save keeps the colours (then press X on the options page to store them).", ColDim);
 }
 
-void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks) {
+void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "DriftDenialNX", ColText, 2);
-    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.0.1", ColDim);
+    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.1.0", ColDim);
     DrawModuleStatus();
     if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
     const int idx = PadIndexForSelector(psel);
     const dz::PadConfig &pc = c.pad[idx];
-    DrawStickPanel(60, 66, 560, "LEFT STICK (live, unfiltered here)", l, pc.left, ColAccent);
-    DrawStickPanel(660, 66, 560, "RIGHT STICK (live, unfiltered here)", r, pc.right, ColAccent);
+    DrawStickPanel(60, 66, 560, preview ? "LEFT STICK (preview)" : "LEFT STICK (live)", l, pc.left, pc.sat_left, c.rescale, preview, ColAccent);
+    DrawStickPanel(660, 66, 560, preview ? "RIGHT STICK (preview)" : "RIGHT STICK (live)", r, pc.right, pc.sat_right, c.rescale, preview, ColAccent);
     if (!have_sticks) TextCentered(ScreenW / 2, 380, "no controller connected in this slot", ColWarn);
 
     char v[128], t[96];
@@ -608,29 +624,18 @@ void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *st
     snprintf(v, sizeof v, "<  %s  >", t);
     DrawRow(402, sel == RowPad, "Controller", v, -1, IsConnected(idx) ? ColGood : ColDim);
     if (pc.left)  snprintf(v, sizeof v, "%d%%", pc.left);  else snprintf(v, sizeof v, "off");
-    DrawRow(440, sel == RowLeft, "Left stick deadzone", v, pc.left);
+    DrawRow(438, sel == RowLeft, "Left stick deadzone", v, pc.left);
     if (pc.right) snprintf(v, sizeof v, "%d%%", pc.right); else snprintf(v, sizeof v, "off");
-    DrawRow(478, sel == RowRight, "Right stick deadzone", v, pc.right);
-    DrawRow(516, sel == RowRescale, "Smooth edge (rescale, all controllers)", c.rescale ? "on" : "off", -1);
-    DrawRow(554, sel == RowCopyAll, "Copy these deadzones to ALL controllers", "press A", -1);
+    DrawRow(474, sel == RowRight, "Right stick deadzone", v, pc.right);
+    if (pc.sat_left >= dz::MaxSaturation) snprintf(v, sizeof v, "100%%  (no change)"); else snprintf(v, sizeof v, "%d%%", pc.sat_left);
+    DrawRow(510, sel == RowSatLeft, "Left stick saturation point", v, pc.sat_left, 0, dz::MaxSaturation);
+    if (pc.sat_right >= dz::MaxSaturation) snprintf(v, sizeof v, "100%%  (no change)"); else snprintf(v, sizeof v, "%d%%", pc.sat_right);
+    DrawRow(546, sel == RowSatRight, "Right stick saturation point", v, pc.sat_right, 0, dz::MaxSaturation);
+    DrawRow(582, sel == RowRescale, "Smooth edge (rescale, all controllers)", c.rescale ? "on" : "off", -1);
+    DrawRow(618, sel == RowCopyAll, "Copy these settings to ALL controllers", "press A", -1);
 
-    // One-line overview of everything that is configured.
-    char sum[200] = "Active:";
-    for (int i = 0; i < SelectorCount; i++) {
-        const int k = PadIndexForSelector(i);
-        if (c.pad[k].left == 0 && c.pad[k].right == 0) continue;
-        char e[40];
-        if (k == dz::PadHandheld) snprintf(e, sizeof e, "  built-in %d/%d", c.pad[k].left, c.pad[k].right);
-        else snprintf(e, sizeof e, "  P%d %d/%d", k + 1, c.pad[k].left, c.pad[k].right);
-        if (strlen(sum) + strlen(e) < sizeof(sum)) strcat(sum, e);
-    }
-    if (strcmp(sum, "Active:") == 0) strcpy(sum, "No filters active (every controller is off).");
-    Text(60, 598, sum, ColDim);
-
-    if (status[0]) Text(60, 620, status, ColWarn);
-    Text(60, 646, "Up/Down select   Left/Right change (L/R +-5)   A press   Y reset deadzones   X save", ColDim);
-    Text(60, 668, "ZL diagnostics   ZR options   +/- quit", ColDim);
-    Text(60, 692, "Range: off or 1-50%. Drift usually needs 1-5%. Joy-Cons / Pro Controllers use their Player slot.", ColDim);
+    if (status[0]) Text(60, 660, status, ColWarn);
+    Text(60, 690, "(A) confirm  (X) save  (Y) reset  (L/R) fast change  (ZL) diag  (ZR) options  (-) toggle preview  (+) quit", ColDim);
 }
 
 int WrapSel(int v, int n) { return ((v % n) + n) % n; }
@@ -665,6 +670,9 @@ int main(int argc, char **argv) {
     bool psel_chosen = false;   // picked a default (first connected controller) yet?
     bool confirm_quit = false;
     u64 last_tick_write = 0;
+    u64 rep_next_ns = 0;        // key repeat for the sliders: when the next repeat fires (0 = none)
+    int rep_sel = -1;
+    bool preview_mode = false;  // main page: show what games see instead of the live stick
     int exit_countdown = -1;    // frames until the app closes itself after stopping the sysmodule
 
     while (appletMainLoop()) {
@@ -790,6 +798,25 @@ int main(int argc, char **argv) {
                 if (down & HidNpadButton_L)     delta = -5;
                 if (down & HidNpadButton_R)     delta = +5;
 
+                // Hold Left/Right/L/R on a slider row to repeat after a short delay.
+                {
+                    constexpr u64 RepeatMask = HidNpadButton_Left | HidNpadButton_Right | HidNpadButton_L | HidNpadButton_R;
+                    constexpr u64 RepeatDelayNs = 400000000ULL, RepeatIntervalNs = 60000000ULL;
+                    const u64 held = padGetButtons(&pad) & RepeatMask;
+                    const u64 tns = armTicksToNs(armGetSystemTick());
+                    const bool slider = (sel == RowLeft || sel == RowRight || sel == RowSatLeft || sel == RowSatRight);
+                    if (down & RepeatMask) { rep_next_ns = tns + RepeatDelayNs; rep_sel = sel; }
+                    if (!held) {
+                        rep_next_ns = 0;
+                    } else if (delta == 0 && slider && rep_sel == sel && rep_next_ns != 0 && tns >= rep_next_ns) {
+                        if (held & HidNpadButton_Left)       delta = -1;
+                        else if (held & HidNpadButton_Right) delta = +1;
+                        else if (held & HidNpadButton_L)     delta = -5;
+                        else if (held & HidNpadButton_R)     delta = +5;
+                        rep_next_ns = tns + RepeatIntervalNs;
+                    }
+                }
+
                 dz::PadConfig &pc = cfg.pad[PadIndexForSelector(psel)];
                 if (delta != 0) {
                     confirm_quit = false;
@@ -800,6 +827,11 @@ int main(int argc, char **argv) {
                         p += delta;
                         if (p < 0) p = 0;
                         if (p > dz::MaxPercent) p = dz::MaxPercent;
+                    } else if (sel == RowSatLeft || sel == RowSatRight) {
+                        int &p = (sel == RowSatLeft) ? pc.sat_left : pc.sat_right;
+                        p += delta;
+                        if (p < 0) p = 0;
+                        if (p > dz::MaxSaturation) p = dz::MaxSaturation;
                     } else if (sel == RowRescale) {
                         cfg.rescale = !cfg.rescale;
                     }
@@ -811,11 +843,11 @@ int main(int argc, char **argv) {
                     else if (sel == RowCopyAll) {
                         const dz::PadConfig src = pc;
                         for (int i = 0; i < dz::PadCount; i++) cfg.pad[i] = src;
-                        snprintf(status, sizeof status, "Copied %d%% / %d%% to every controller. Press X to save.", src.left, src.right);
+                        snprintf(status, sizeof status, "Copied %d%% / %d%% (saturation %d%% / %d%%) to every controller. Press X to save.", src.left, src.right, src.sat_left, src.sat_right);
                     }
                 }
                 if (down & HidNpadButton_Y) {
-                    const dz::Config keep = cfg;   // Y resets the deadzones only
+                    const dz::Config keep = cfg;   // Y resets the per-controller values only
                     cfg = dz::Config{};
                     cfg.logging = keep.logging;
                     cfg.theme = keep.theme;
@@ -835,10 +867,12 @@ int main(int argc, char **argv) {
                 confirm_quit = false;
             }
 
-            if (down & (HidNpadButton_Plus | HidNpadButton_Minus)) {
+            if ((down & HidNpadButton_Minus) && page == PageMain) preview_mode = !preview_mode;
+
+            if (down & HidNpadButton_Plus) {
                 if (SameConfig(cfg, saved) || confirm_quit) break;
                 confirm_quit = true;
-                snprintf(status, sizeof status, "Unsaved changes! Press +/- again to quit anyway, X to save.");
+                snprintf(status, sizeof status, "Unsaved changes! Press + again to quit anyway, X to save.");
             }
             }  // !ed.open
         }
@@ -861,7 +895,7 @@ int main(int argc, char **argv) {
         SetPalette((ed.open && ed.previewing) ? ed.col : PaletteFor(cfg));
         if (page == PageDiag)         DrawDiagnostics(cfg, dirty_now, status);
         else if (page == PageOptions) DrawOptions(cfg, osel, dirty_now, status);
-        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks);
+        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks, preview_mode);
         if (ed.open && !ed.previewing) {
             DrawEditor(ed);
         } else if (ed.open) {

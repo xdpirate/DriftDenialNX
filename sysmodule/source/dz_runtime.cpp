@@ -11,6 +11,9 @@ constexpr s64 PreviewTimeoutMs    = 1500;  // raw passthrough lasts this long af
 
 std::atomic<int>  g_left[::dz::PadCount];
 std::atomic<int>  g_right[::dz::PadCount];
+std::atomic<int>  g_sat_l[::dz::PadCount] = {100, 100, 100, 100, 100, 100, 100, 100, 100};  // 100 = saturation off
+std::atomic<int>  g_sat_r[::dz::PadCount] = {100, 100, 100, 100, 100, 100, 100, 100, 100};
+static_assert(::dz::PadCount == 9, "update the g_sat_l / g_sat_r initializers");
 std::atomic<bool> g_rescale{true};
 std::atomic<bool> g_logging{false};
 std::atomic<s64>  g_preview_last_ns{0};  // time of the last PreviewPing from the config app (0 = never)
@@ -72,20 +75,22 @@ s64 ReadSmallFile(const char *path, char *buf, size_t cap) {
 void Apply(const ::dz::Config &c) {
     bool changed = (c.rescale != g_rescale.load());
     for (int i = 0; i < ::dz::PadCount; i++) {
-        if (c.pad[i].left != g_left[i].load() || c.pad[i].right != g_right[i].load()) changed = true;
+        if (c.pad[i].left != g_left[i].load() || c.pad[i].right != g_right[i].load() || c.pad[i].sat_left != g_sat_l[i].load() || c.pad[i].sat_right != g_sat_r[i].load()) changed = true;
     }
     g_logging.store(c.logging);
     if (changed) {
         char line[160];
         size_t n = 0;
         for (int i = 0; i < ::dz::PadCount && n + 16 < sizeof(line); i++) {
-            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d ", ::dz::PadKey(i), c.pad[i].left, c.pad[i].right));
+            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d ", ::dz::PadKey(i), c.pad[i].left, c.pad[i].right, c.pad[i].sat_left, c.pad[i].sat_right));
         }
         Log("config: %s rescale=%d", line, c.rescale ? 1 : 0);
     }
     for (int i = 0; i < ::dz::PadCount; i++) {
         g_left[i].store(c.pad[i].left);
         g_right[i].store(c.pad[i].right);
+        g_sat_l[i].store(c.pad[i].sat_left);
+        g_sat_r[i].store(c.pad[i].sat_right);
     }
     g_rescale.store(c.rescale);
 }
@@ -114,7 +119,7 @@ void ConfigThreadFunc(void *) {
 
         if (mounted) {
             if (!logged_mount) { Log("sd card mounted"); logged_mount = true; }
-            char buf[1024];
+            char buf[2048];
 
             const s64 n = ReadSmallFile(::dz::ConfigPath, buf, sizeof(buf));
             if (n >= 0) {
@@ -265,6 +270,8 @@ Settings GetSettings() {
     for (int i = 0; i < ::dz::PadCount; i++) {
         s.left[i]  = g_left[i].load();
         s.right[i] = g_right[i].load();
+        s.sat_left[i]  = g_sat_l[i].load();
+        s.sat_right[i] = g_sat_r[i].load();
     }
     s.rescale     = g_rescale.load();
     s.passthrough = last != 0 && (NowNs() - last) < PreviewTimeoutMs * 1000000LL;
@@ -273,7 +280,7 @@ Settings GetSettings() {
 
 bool AnyFilterConfigured(const Settings &s) {
     for (int i = 0; i < ::dz::PadCount; i++) {
-        if (s.left[i] > 0 || s.right[i] > 0) return true;
+        if (s.left[i] > 0 || s.right[i] > 0 || s.sat_left[i] < ::dz::MaxSaturation || s.sat_right[i] < ::dz::MaxSaturation) return true;
     }
     return false;
 }
@@ -285,7 +292,7 @@ void EarlyReadConfig() {
     FsFile f;
     if (R_FAILED(fsFsOpenFile(std::addressof(sd), "/config/DriftDenialNX/config.ini", FsOpenMode_Read, std::addressof(f)))) return;
     ON_SCOPE_EXIT { fsFileClose(std::addressof(f)); };
-    char buf[1024];
+    char buf[2048];
     u64 got = 0;
     if (R_FAILED(fsFileRead(std::addressof(f), 0, buf, sizeof(buf) - 1, FsReadOption_None, std::addressof(got)))) return;
     ::dz::Config c;

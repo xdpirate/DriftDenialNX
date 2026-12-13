@@ -19,6 +19,7 @@ constexpr const char *ConfigTmp   = "sdmc:/config/DriftDenialNX/config.tmp";
 
 constexpr int MinPercent = 1;   // smallest active deadzone
 constexpr int MaxPercent = 50;  // hard cap: beyond this, replace the stick
+constexpr int MaxSaturation = 100;  // saturation point: 100 = off (default), 0 = any movement is full deflection
 
 // Controllers, in the order of the HID npad array: 0..7 = Player 1..8, 8 = Handheld
 // (the Switch Lite's built-in controls, or Joy-Cons attached to a console in handheld mode).
@@ -30,11 +31,13 @@ constexpr int PlayerCount  = 8;
 struct PadConfig {
     int left  = 0;          // percent; 0 = filter off for this stick
     int right = 0;
+    int sat_left  = MaxSaturation;   // percent of travel at which the stick reads full (after the deadzone); 100 = off
+    int sat_right = MaxSaturation;
 };
 
 // ---- Theme (used by the app only; the sysmodule just parses and ignores it) ----------------------
 // Colors are 0xRRGGBB. The [theme] section is written LAST in the file: the sysmodule only reads the
-// first 1 KB of config.ini, so if the file ever outgrows that, only theme data is cut off.
+// first 2 KB of config.ini, so if the file ever outgrows that, only theme data is cut off.
 enum ThemeMode { ThemeDark = 0, ThemeLight = 1, ThemeCustom = 2, ThemeModeCount = 3 };
 
 enum ThemeColor {
@@ -69,6 +72,10 @@ inline const char *ThemeName(int mode) {
 
 inline int ClampPercent(int v) {
     return v < 0 ? 0 : (v > MaxPercent ? MaxPercent : v);
+}
+
+inline int ClampSaturation(int v) {
+    return v < 0 ? 0 : (v > MaxSaturation ? MaxSaturation : v);
 }
 
 // Minimal, allocation-free atoi (optional sign, decimal digits, stops at the first other char).
@@ -174,6 +181,8 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
         if (idx < 0) continue;
         if      (strcmp(us + 1, "left") == 0)  c.pad[idx].left  = ClampPercent(ParseInt(val));
         else if (strcmp(us + 1, "right") == 0) c.pad[idx].right = ClampPercent(ParseInt(val));
+        else if (strcmp(us + 1, "saturation_left") == 0)  c.pad[idx].sat_left  = ClampSaturation(ParseInt(val));
+        else if (strcmp(us + 1, "saturation_right") == 0) c.pad[idx].sat_right = ClampSaturation(ParseInt(val));
     }
 }
 
@@ -192,6 +201,7 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
     };
     add("; DriftDenialNX configuration\n"
         "; deadzone = percent of full stick travel, 0 = off, max %d\n"
+        "; saturation_left/right = percent of travel (after the deadzone) at which that stick reads full, 100 = off\n"
         "; handheld = built-in controls / handheld mode, p1..p8 = controller in player slot 1..8\n"
         "[general]\n"
         "rescale=%d\n"
@@ -199,7 +209,8 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
         "[deadzone]\n",
         MaxPercent, c.rescale ? 1 : 0, c.logging ? 1 : 0);
     for (int i = 0; i < PadCount; i++) {
-        add("%s_left=%d\n%s_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right));
+        add("%s_left=%d\n%s_right=%d\n%s_saturation_left=%d\n%s_saturation_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right),
+            PadKey(i), ClampSaturation(c.pad[i].sat_left), PadKey(i), ClampSaturation(c.pad[i].sat_right));
     }
     // Keep this section last (see the note above ThemeMode).
     add("[theme]\n; theme = dark | light | custom;  color_* = html colors (rrggbb), used by the custom theme\ntheme=%s\n", ThemeName(c.theme));

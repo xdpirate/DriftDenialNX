@@ -38,21 +38,24 @@ namespace ams::mitm::dzhid {
          * Firmware mirrors a controller's sticks into several style lifos (a Joy-Con pair shows up in
          * joy_dual, a single Joy-Con in joy_left/joy_right, a Pro Controller in full_key, the built-in
          * controls in handheld ...), so we filter all of them rather than guessing which one a game reads. */
-        void FilterLifo(HidNpadCommonLifo &lifo, int left, int right, bool rescale) {
+        void FilterLifo(HidNpadCommonLifo &lifo, int left, int right, bool rescale, int sat_left, int sat_right) {
             for (auto &entry : lifo.storage) {
                 ::dz::ApplyDeadzone(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, left, rescale);
                 ::dz::ApplyDeadzone(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, right, rescale);
+                /* Saturation point: after the deadzone, per stick. */
+                ::dz::ApplySaturation(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, sat_left);
+                ::dz::ApplySaturation(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, sat_right);
             }
         }
 
-        void FilterNpadEntry(HidNpadSharedMemoryEntry &e, int left, int right, bool rescale) {
+        void FilterNpadEntry(HidNpadSharedMemoryEntry &e, int left, int right, bool rescale, int sat_left, int sat_right) {
             HidNpadInternalState &st = e.internal_state;
-            FilterLifo(st.full_key_lifo,   left, right, rescale);
-            FilterLifo(st.handheld_lifo,   left, right, rescale);
-            FilterLifo(st.joy_dual_lifo,   left, right, rescale);
-            FilterLifo(st.joy_left_lifo,   left, right, rescale);
-            FilterLifo(st.joy_right_lifo,  left, right, rescale);
-            FilterLifo(st.system_ext_lifo, left, right, rescale);
+            FilterLifo(st.full_key_lifo,   left, right, rescale, sat_left, sat_right);
+            FilterLifo(st.handheld_lifo,   left, right, rescale, sat_left, sat_right);
+            FilterLifo(st.joy_dual_lifo,   left, right, rescale, sat_left, sat_right);
+            FilterLifo(st.joy_left_lifo,   left, right, rescale, sat_left, sat_right);
+            FilterLifo(st.joy_right_lifo,  left, right, rescale, sat_left, sat_right);
+            FilterLifo(st.system_ext_lifo, left, right, rescale, sat_left, sat_right);
         }
 
         /* One of these exists per client process that obtained an applet resource. */
@@ -106,10 +109,11 @@ namespace ams::mitm::dzhid {
 
                             /* Entries 0..7 = Player 1..8 (Joy-Cons, Pro Controllers, ...), 8 = handheld /
                              * built-in controls, 9 = "other" (left untouched). Each has its own deadzones. */
-                            const bool this_entry = (i < ::dz::PadCount) && (s.left[i] > 0 || s.right[i] > 0);
+                            const bool this_entry = (i < ::dz::PadCount) && (s.left[i] > 0 || s.right[i] > 0 ||
+                                                                                 s.sat_left[i] < ::dz::MaxSaturation || s.sat_right[i] < ::dz::MaxSaturation);
                             if (filter_active && this_entry) {
                                 std::memcpy(std::addressof(m_scratch), esrc, EntrySize);
-                                FilterNpadEntry(m_scratch, s.left[i], s.right[i], s.rescale);
+                                FilterNpadEntry(m_scratch, s.left[i], s.right[i], s.rescale, s.sat_left[i], s.sat_right[i]);
                                 std::memcpy(edst, std::addressof(m_scratch), EntrySize);
                             } else {
                                 std::memcpy(edst, esrc, EntrySize);

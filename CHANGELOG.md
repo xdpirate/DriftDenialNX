@@ -1,3 +1,13 @@
+# v1.1.0
+### Features
+* **Saturation point**: This new feature controls how far a stick has to be pushed before it reaches its maximum value. At 0%, any movement outside the deadzone is full deflection, at 100% it functions like normal. It's configurable per controller/slot. Stick previews show a green ring at the saturation point (if it's below 100%)
+* **Stick previews**: The - button now toggles the stick previews between the raw/live stick and a "what the game sees" preview, with deadzones, smooth edge and saturation points applied
+
+### UI
+* Holding Left/Right/L/R on a slider row now repeats after a short delay
+* "Copy these settings to ALL controllers" and Y (reset) now include the saturation points
+* Reordered and reworded some of the help text on the main page
+
 # v1.0.1
 * Moved settings from Diagnostics page into its own Options page (ZR)
 * Added theme options: Dark, light or custom
