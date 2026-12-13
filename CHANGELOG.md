@@ -1,3 +1,6 @@
+# v1.1.1
+* Support was added for firmware 23.6.0
+
 # v1.1.0
 ### Features
 * **Saturation point**: This new feature controls how far a stick has to be pushed before it reaches its maximum value. At 0%, any movement outside the deadzone is full deflection, at 100% it functions like normal. It's configurable per controller/slot. Stick previews show a green ring at the saturation point (if it's below 100%)

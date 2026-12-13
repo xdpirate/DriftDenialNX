@@ -2,9 +2,12 @@
 # Base: devkitPro's official image (Debian-based, ships devkitA64 + dkp-pacman).
 FROM devkitpro/devkita64:latest
 
-# Atmosphere ref to build against. Pin a release tag for reproducible builds,
-# e.g.  docker build --build-arg AMS_REF=1.9.0 -t driftdenialnx-build .
-ARG AMS_REF=master
+# Atmosphere ref to build against. Pinned to a release tag: the module checks at startup that the
+# running firmware is not newer than the one libstratosphere knows (major.minor), and aborts if it is.
+# So when Atmosphere adds support for a newer firmware (e.g. 1.12.3 = firmware 23.6.0), bump this and
+# rebuild the image with --no-cache, e.g.
+#   docker build --no-cache --build-arg AMS_REF=1.12.3 -t driftdenialnx-build .
+ARG AMS_REF=1.12.3
 # libnx ref to install over devkitPro's packaged copy (see below).
 ARG LIBNX_REF=master
 
