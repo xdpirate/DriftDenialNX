@@ -24,13 +24,15 @@
 #include "../../common/dz_config.hpp"
 #include "../../common/dz_filter.hpp"
 #include "font_data.h"
+#include "logo_data.h"
 
 namespace {
 
 constexpr int ScreenW = 1280, ScreenH = 720;
+constexpr const char *AppVersion = "v1.1.2";   // shown in the header and the About box; keep in sync with APP_VERSION in app/Makefile
 
 enum Row { RowPad, RowLeft, RowRight, RowSatLeft, RowSatRight, RowRescale, RowCopyAll, RowCount };
-enum OptRow { OptModule, OptBoot, OptLogging, OptTheme, OptRowCount };
+enum OptRow { OptModule, OptBoot, OptLogging, OptTheme, OptAbout, OptRowCount };
 enum Page { PageMain, PageDiag, PageOptions };
 
 constexpr uint32_t Rgb(uint32_t r, uint32_t g, uint32_t b) { return r | (g << 8) | (b << 16) | 0xFF000000u; }
@@ -562,6 +564,7 @@ void DrawOptions(const dz::Config &c, int osel, bool dirty, const char *status, 
         snprintf(v, sizeof v, m == dz::ThemeCustom ? "<  %s  >   A: edit colours" : "<  %s  >", ThemeModeLabel[m]);
         DrawRow(Y(OptTheme), osel == OptTheme, "Theme", v, -1);
     }
+    DrawRow(Y(OptAbout), osel == OptAbout, "About DriftDenialNX", "", -1);
 
     DrawScrollbar(OptRowsTop, OptRowPitch, OptRowsVisible, OptRowCount, top);
 
@@ -637,10 +640,34 @@ void DrawEditor(const Editor &e) {
     Text(mx + 30, my + mh - 30, "Save keeps the colours (then press X on the options page to store them).", ColDim);
 }
 
+// ---- About box (modal) ----------------------------------------------------------------------------
+void DrawAbout() {
+    FillRect(0, 0, ScreenW, ScreenH, Rgb(0, 0, 0), 170);   // dim the page behind
+    SetPalette(dz::DarkTheme);                            // fixed colors, like the colour editor
+    const int mw = 800, mh = 260, mx = (ScreenW - mw) / 2, my = (ScreenH - mh) / 2;
+    FillRect(mx - 2, my - 2, mw + 4, mh + 4, ColAccent);
+    FillRect(mx, my, mw, mh, ColBg);
+
+    const int lx = mx + 40, ly = my + (mh - LogoH) / 2;
+    for (int y = 0; y < LogoH; y++) {
+        for (int x = 0; x < LogoW; x++) {
+            const uint8_t *p = &LogoData[(y * LogoW + x) * 3];
+            Blend(lx + x, ly + y, Rgb(p[0], p[1], p[2]), 255);
+        }
+    }
+
+    const int cx = lx + LogoW + 40 + (mx + mw - 30 - (lx + LogoW + 40)) / 2;   // center of the text area on the right
+    char t[64];
+    snprintf(t, sizeof t, "DriftDenialNX %s", AppVersion);
+    TextCentered(cx, my + 62, t, ColText, 2);
+    TextCentered(cx, my + 112, "By xdpirate (and Claude)", ColText);
+    TextCentered(cx, my + 172, "https://github.com/xdpirate/DriftDenialNX", ColAccent);
+}
+
 void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview, int &top) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "DriftDenialNX", ColText, 2);
-    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.1.2", ColDim);
+    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, AppVersion, ColDim);
     DrawModuleStatus();
     if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
@@ -709,6 +736,7 @@ int main(int argc, char **argv) {
     u64 last_tick_write = 0;
     u64 rep_next_ns = 0;        // key repeat for the sliders: when the next repeat fires (0 = none)
     int rep_sel = -1;
+    bool about_open = false;    // About box (modal)
     bool preview_mode = false;  // main page: show what games see instead of the live stick
     int exit_countdown = -1;    // frames until the app closes itself after stopping the sysmodule
 
@@ -735,7 +763,9 @@ int main(int argc, char **argv) {
         if (exit_countdown >= 0) {
             if (--exit_countdown < 0) break;
         } else {
-            if (ed.open) {
+            if (about_open) {
+                if (down & (HidNpadButton_A | HidNpadButton_B)) about_open = false;
+            } else if (ed.open) {
                 // Modal colour editor: it owns all input while it is open.
                 if (ed.previewing) {
                     if (down) ed.previewing = false;
@@ -796,6 +826,8 @@ int main(int argc, char **argv) {
                         } else {
                             cfg.theme = WrapSel(cfg.theme + 1, dz::ThemeModeCount);
                         }
+                    } else if (osel == OptAbout) {
+                        about_open = true;
                     } else if (osel == OptLogging) {
                         cfg.logging = !cfg.logging;
                         WriteAppLog(cfg);
@@ -940,6 +972,7 @@ int main(int argc, char **argv) {
             FillRect(0, ScreenH - 36, ScreenW, 36, ColPanel);
             TextCentered(ScreenW / 2, ScreenH - 28, "PREVIEW of the edited colours  -  press any button to return to the editor", ColText);
         }
+        if (about_open) DrawAbout();
         framebufferEnd(&fb);
     }
 

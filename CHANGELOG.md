@@ -2,6 +2,7 @@
 ### UI
 * Adjusted text and location of button help on diag and options pages to match the button help on the main page
 * Removed some superfluous help text on the options page
+* Added an "About" section to the Options page
 
 ### Behind the scenes
 * Added a patch to relax the version check for running the sysmodule on newer firmware versions than it was built for. This should stop the module from crashing the console on boot whenever a minor firmware update is installed (e.g. x.5.x → x.6.x). It will still abort on major firmware upgrades (e.g. 23.x.x → 24.x.x).
