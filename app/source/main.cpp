@@ -310,8 +310,39 @@ bool SetBootEnabled(bool enable) {
     return enable ? rename(BootFlagOff, BootFlagOn) == 0 : rename(BootFlagOn, BootFlagOff) == 0;
 }
 
+// ---- Scrollable option lists -------------------------------------------------------------------
+// A list shows `visible` rows starting at row `top`. The selected row is always scrolled into view and a
+// scroll bar appears on the right edge only when there are more rows than fit.
+constexpr int MainRowsTop = 402, MainRowPitch = 36, MainRowsVisible = 7;     // main page (below the stick previews)
+constexpr int OptRowsTop  = 80,  OptRowPitch  = 40, OptRowsVisible  = 14;    // options page (down to the status line)
+
+int ScrollFollow(int top, int sel, int count, int visible) {
+    if (sel < top) top = sel;
+    if (sel >= top + visible) top = sel - visible + 1;
+    const int max_top = count > visible ? count - visible : 0;
+    return top < 0 ? 0 : (top > max_top ? max_top : top);
+}
+
+// Y position of row `i` in the list, or -1 when it is scrolled out of view (DrawRow skips those).
+int RowY(int i, int top, int y0, int pitch, int visible) {
+    return (i >= top && i < top + visible) ? y0 + (i - top) * pitch : -1;
+}
+
+void DrawScrollbar(int y0, int pitch, int visible, int count, int top) {
+    if (count <= visible) return;
+    const int h = visible * pitch - (pitch > 34 ? pitch - 34 : 0);   // same height as the visible rows
+    const int x = 1230, w = 6;
+    FillRect(x, y0, w, h, ColPanel);
+    int thumb = h * visible / count;
+    if (thumb < 24) thumb = 24;
+    const int travel = h - thumb;
+    const int ty = y0 + travel * top / (count - visible);
+    FillRect(x, ty, w, thumb, ColDim);
+}
+
 // ---- Drawing ---------------------------------------------------------------------------------
 void DrawRow(int y, bool sel, const char *label, const char *value, int bar_percent, uint32_t value_col = 0, int bar_max = dz::MaxPercent) {
+    if (y < 0) return;   // scrolled out of view
     if (sel) FillRect(60, y, 1160, 34, ColSel);
     if (sel) FillRect(60, y, 4, 34, ColAccent);
     Text(80, y + 7, label, sel ? ColText : ColDim);
@@ -498,44 +529,44 @@ void DrawDiagnostics(const dz::Config &c, bool dirty, const char *status) {
         if (IsConnected(idx)) { Text(80, y, b, ColText); y += 22; }
     }
 
-    if (status[0]) Text(60, 626, status, ColWarn);
-    Text(60, 656, "ZL back   ZR options   X save   + quit", ColDim);
+    if (status[0]) Text(60, 660, status, ColWarn);
+    Text(60, 690, "(ZL) main page  (ZR) options  (+) quit", ColDim);
 }
 
 const char *const ThemeModeLabel[dz::ThemeModeCount] = {"Dark", "Light", "Custom"};
 
-void DrawOptions(const dz::Config &c, int osel, bool dirty, const char *status) {
+void DrawOptions(const dz::Config &c, int osel, bool dirty, const char *status, int &top) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "Options", ColText, 2);
     DrawModuleStatus();
     if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
+    top = ScrollFollow(top, osel, OptRowCount, OptRowsVisible);
+    auto Y = [&](int row) { return RowY(row, top, OptRowsTop, OptRowPitch, OptRowsVisible); };
+
     char v[96];
     if (g_module_state_unknown)  snprintf(v, sizeof v, "unknown");
     else if (g_module_running)   snprintf(v, sizeof v, "running (pid %llu)", (unsigned long long)g_module_pid);
     else                         snprintf(v, sizeof v, "not running  -  A: start");
-    DrawRow(80, osel == OptModule, "Sysmodule", v, -1, g_module_running ? ColGood : ColDead);
+    DrawRow(Y(OptModule), osel == OptModule, "Sysmodule", v, -1, g_module_running ? ColGood : ColDead);
     {
         const BootState bs = GetBootState();
         const char *bv = bs == BootEnabled  ? "enabled  -  A: disable (takes effect after a reboot)"
                        : bs == BootDisabled ? "disabled  -  A: enable (takes effect after a reboot)"
                                             : "not installed (no boot2.flag found)";
-        DrawRow(120, osel == OptBoot, "Start at boot", bv, -1, bs == BootEnabled ? ColGood : (bs == BootDisabled ? ColWarn : ColDead));
+        DrawRow(Y(OptBoot), osel == OptBoot, "Start at boot", bv, -1, bs == BootEnabled ? ColGood : (bs == BootDisabled ? ColWarn : ColDead));
     }
-    DrawRow(160, osel == OptLogging, "Write log files (boot.txt, log.txt, ...)", c.logging ? "on  (press X to save)" : "off", -1, c.logging ? ColWarn : 0);
+    DrawRow(Y(OptLogging), osel == OptLogging, "Write log files (boot.txt, log.txt, ...)", c.logging ? "on  (press X to save)" : "off", -1, c.logging ? ColWarn : 0);
     {
         const int m = (c.theme >= 0 && c.theme < dz::ThemeModeCount) ? c.theme : dz::ThemeDark;
         snprintf(v, sizeof v, m == dz::ThemeCustom ? "<  %s  >   A: edit colours" : "<  %s  >", ThemeModeLabel[m]);
-        DrawRow(200, osel == OptTheme, "Theme", v, -1);
+        DrawRow(Y(OptTheme), osel == OptTheme, "Theme", v, -1);
     }
 
-    Text(60, 256, "A running sysmodule cannot be stopped safely (the system would crash). To turn it off, disable", ColDim);
-    Text(60, 278, "\"Start at boot\" and reboot. Logging writes to the SD card, so leave it off unless you chase a problem.", ColDim);
-    Text(60, 312, "Theme: Left/Right pick Dark, Light or Custom. On Custom, A opens the colour editor.", ColDim);
-    Text(60, 334, "The theme and custom colours are stored in config.ini when you press X.", ColDim);
+    DrawScrollbar(OptRowsTop, OptRowPitch, OptRowsVisible, OptRowCount, top);
 
-    if (status[0]) Text(60, 626, status, ColWarn);
-    Text(60, 656, "Up/Down select   A activate   Left/Right theme   X save   ZR back   ZL diagnostics   + quit", ColDim);
+    if (status[0]) Text(60, 660, status, ColWarn);
+    Text(60, 690, "(A) confirm  (X) save  (ZL) diag  (ZR) main page  (+) quit", ColDim);
 }
 
 // ---- Custom colour editor (modal) ---------------------------------------------------------------
@@ -606,7 +637,7 @@ void DrawEditor(const Editor &e) {
     Text(mx + 30, my + mh - 30, "Save keeps the colours (then press X on the options page to store them).", ColDim);
 }
 
-void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview) {
+void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview, int &top) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "DriftDenialNX", ColText, 2);
     Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.1.2", ColDim);
@@ -619,20 +650,25 @@ void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *st
     DrawStickPanel(660, 66, 560, preview ? "RIGHT STICK (preview)" : "RIGHT STICK (live)", r, pc.right, pc.sat_right, c.rescale, preview, ColAccent);
     if (!have_sticks) TextCentered(ScreenW / 2, 380, "no controller connected in this slot", ColWarn);
 
+    top = ScrollFollow(top, sel, RowCount, MainRowsVisible);
+    auto Y = [&](int row) { return RowY(row, top, MainRowsTop, MainRowPitch, MainRowsVisible); };
+
     char v[128], t[96];
     PadTitle(t, sizeof t, idx);
     snprintf(v, sizeof v, "<  %s  >", t);
-    DrawRow(402, sel == RowPad, "Controller", v, -1, IsConnected(idx) ? ColGood : ColDim);
+    DrawRow(Y(RowPad), sel == RowPad, "Controller", v, -1, IsConnected(idx) ? ColGood : ColDim);
     if (pc.left)  snprintf(v, sizeof v, "%d%%", pc.left);  else snprintf(v, sizeof v, "off");
-    DrawRow(438, sel == RowLeft, "Left stick deadzone", v, pc.left);
+    DrawRow(Y(RowLeft), sel == RowLeft, "Left stick deadzone", v, pc.left);
     if (pc.right) snprintf(v, sizeof v, "%d%%", pc.right); else snprintf(v, sizeof v, "off");
-    DrawRow(474, sel == RowRight, "Right stick deadzone", v, pc.right);
+    DrawRow(Y(RowRight), sel == RowRight, "Right stick deadzone", v, pc.right);
     if (pc.sat_left >= dz::MaxSaturation) snprintf(v, sizeof v, "100%%  (no change)"); else snprintf(v, sizeof v, "%d%%", pc.sat_left);
-    DrawRow(510, sel == RowSatLeft, "Left stick saturation point", v, pc.sat_left, 0, dz::MaxSaturation);
+    DrawRow(Y(RowSatLeft), sel == RowSatLeft, "Left stick saturation point", v, pc.sat_left, 0, dz::MaxSaturation);
     if (pc.sat_right >= dz::MaxSaturation) snprintf(v, sizeof v, "100%%  (no change)"); else snprintf(v, sizeof v, "%d%%", pc.sat_right);
-    DrawRow(546, sel == RowSatRight, "Right stick saturation point", v, pc.sat_right, 0, dz::MaxSaturation);
-    DrawRow(582, sel == RowRescale, "Smooth edge (rescale, all controllers)", c.rescale ? "on" : "off", -1);
-    DrawRow(618, sel == RowCopyAll, "Copy these settings to ALL controllers", "press A", -1);
+    DrawRow(Y(RowSatRight), sel == RowSatRight, "Right stick saturation point", v, pc.sat_right, 0, dz::MaxSaturation);
+    DrawRow(Y(RowRescale), sel == RowRescale, "Smooth edge (rescale, all controllers)", c.rescale ? "on" : "off", -1);
+    DrawRow(Y(RowCopyAll), sel == RowCopyAll, "Copy these settings to ALL controllers", "press A", -1);
+
+    DrawScrollbar(MainRowsTop, MainRowPitch, MainRowsVisible, RowCount, top);
 
     if (status[0]) Text(60, 660, status, ColWarn);
     Text(60, 690, "(A) confirm  (X) save  (Y) reset  (L/R) fast change  (ZL) diag  (ZR) options  (-) toggle preview  (+) quit", ColDim);
@@ -666,6 +702,7 @@ int main(int argc, char **argv) {
 
     bool app_log_written = false;
     int sel = 0, osel = 0;
+    int main_top = 0, opt_top = 0;   // first visible row of the scrollable lists
     int psel = 0;               // selector index (0 = built-in)
     bool psel_chosen = false;   // picked a default (first connected controller) yet?
     bool confirm_quit = false;
@@ -894,8 +931,8 @@ int main(int argc, char **argv) {
         const bool dirty_now = !SameConfig(cfg, saved);
         SetPalette((ed.open && ed.previewing) ? ed.col : PaletteFor(cfg));
         if (page == PageDiag)         DrawDiagnostics(cfg, dirty_now, status);
-        else if (page == PageOptions) DrawOptions(cfg, osel, dirty_now, status);
-        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks, preview_mode);
+        else if (page == PageOptions) DrawOptions(cfg, osel, dirty_now, status, opt_top);
+        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks, preview_mode, main_top);
         if (ed.open && !ed.previewing) {
             DrawEditor(ed);
         } else if (ed.open) {

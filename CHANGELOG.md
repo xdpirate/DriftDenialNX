@@ -1,5 +1,10 @@
 # v1.1.2 (WIP)
+### UI
+* Adjusted text and location of button help on diag and options pages to match the button help on the main page
+
+### Behind the scenes
 * Added a patch to relax the version check for running the sysmodule on newer firmware versions than it was built for. This should stop the module from crashing the console on boot whenever a minor firmware update is installed (e.g. x.5.x → x.6.x). It will still abort on major firmware upgrades (e.g. 23.x.x → 24.x.x).
+* Added scaffolding for scrollable views, for future additions to controller settings or app options
 
 # v1.1.1
 * Support was added for firmware 23.6.0
