@@ -19,6 +19,11 @@ export GIT_CONFIG_COUNT=1
 export GIT_CONFIG_KEY_0=safe.directory
 export GIT_CONFIG_VALUE_0="$AMS"
 
+# Relax libstratosphere's firmware-minor check (no-op if already patched), and rebuild the library
+# if that changed it.
+"$ROOT/tools/patch_atmosphere.sh" "$AMS"
+make -C "$AMS/libraries/libstratosphere" -j"$(nproc)"
+
 rm -rf "$DEST"
 mkdir -p "$DEST/source"
 # Reuse a stock "nsp" system module's build files (LogManager) so they always match

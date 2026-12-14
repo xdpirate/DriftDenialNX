@@ -18,7 +18,7 @@ Worn or defective analogue sticks can report small movements even when you are n
 
 Tested and working on:
 
-* Switch Lite (built-in sticks) with Atmosphere 1.12.2 and firmware 23.5.0.
+* Switch Lite (built-in sticks) with Atmosphere 1.12.2 and firmwares 23.5.0 and 23.6.0
 * Switch V1 (handheld mode and Joy-Cons over BT) with Atmopshere 1.12.2 on firmwares 20.5.0 and 23.5.0
 
 Keep in mind that a software solution such as this merely *hides* the drift, it does not repair the stick. If the drift gets worse, or exceeds the limits of the program, you should either [change out the stick module](https://www.ifixit.com/Guide/Left+Joy-Con+Joystick+Replacement/113182), or buy a new one. 

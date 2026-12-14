@@ -2,10 +2,10 @@
 # Base: devkitPro's official image (Debian-based, ships devkitA64 + dkp-pacman).
 FROM devkitpro/devkita64:latest
 
-# Atmosphere ref to build against. Pinned to a release tag: the module checks at startup that the
-# running firmware is not newer than the one libstratosphere knows (major.minor), and aborts if it is.
-# So when Atmosphere adds support for a newer firmware (e.g. 1.12.3 = firmware 23.6.0), bump this and
-# rebuild the image with --no-cache, e.g.
+# Atmosphere ref to build against, pinned to a release tag for reproducible builds. Stock libstratosphere
+# aborts at startup when the firmware's major.minor is newer than the one it was built for; the build
+# patches that check to major-only (tools/patch_atmosphere.sh), so a build keeps working across minor
+# firmware / Atmosphere updates. Still bump this now and then, e.g.
 #   docker build --no-cache --build-arg AMS_REF=1.12.3 -t driftdenialnx-build .
 ARG AMS_REF=1.12.3
 # libnx ref to install over devkitPro's packaged copy (see below).
@@ -37,9 +37,13 @@ RUN git clone https://github.com/switchbrew/libnx.git /tmp/libnx \
 
 # Atmosphere sources + prebuilt libraries (libstratosphere etc.), so each project
 # build only compiles our own few files.
-RUN git clone https://github.com/Atmosphere-NX/Atmosphere.git /opt/atmosphere \
+# tools/patch_atmosphere.sh relaxes the startup firmware check (minor versions) before libstratosphere is built.
+COPY tools/patch_atmosphere.sh /usr/local/bin/patch-atmosphere
+RUN chmod +x /usr/local/bin/patch-atmosphere \
+ && git clone https://github.com/Atmosphere-NX/Atmosphere.git /opt/atmosphere \
  && cd /opt/atmosphere \
  && git checkout "${AMS_REF}" \
+ && patch-atmosphere /opt/atmosphere \
  && make -C libraries/libstratosphere -j"$(nproc)" \
  && chmod -R a+rwX /opt/atmosphere
 

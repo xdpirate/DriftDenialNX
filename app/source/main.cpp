@@ -609,7 +609,7 @@ void DrawEditor(const Editor &e) {
 void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "DriftDenialNX", ColText, 2);
-    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.1.1", ColDim);
+    Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, "v1.1.2", ColDim);
     DrawModuleStatus();
     if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
