@@ -21,7 +21,8 @@ Worn or defective analogue sticks can report small movements even when you are n
 * Two switchable preview views shows exactly where your stick is (live) and what the game will see (preview)
 * Starts by itself when the console boots
 * Changes apply immediately, no reboot needed (except if disabling the sysmodule)
-* Settings are per controller: the console's built-in/handheld controls, Joy-Cons and Pro Controllers, for all connected controllers.
+* Settings are per controller: built-in/handheld controls, Joy-Cons and Pro Controllers (3rd party controllers should also work, but are as of now untested, feedback welcome)
+* Supports all connected controller slots (1-8)
 
 ## Usage notice
 
@@ -40,9 +41,8 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 2. Choose the controller you want to set up in the **Controller** row.
 3. Either run the auto-calibration function, or read on to define values manually
 4. Look at the live stick view. If the dot(s) sit(s) off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
-5. 
-6. Press **X** to save. That is all: games now see the filtered input. Press + or the Home button to exit
-7. Play on with no drift!
+5. Press **X** to save. That is all: games now see the filtered input. Press + or the Home button to exit
+6. Play on with no drift!
 
 ### App controls
 
