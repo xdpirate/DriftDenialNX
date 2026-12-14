@@ -20,7 +20,7 @@ Worn or defective analogue sticks can report small movements even when you are n
 * An automatic calibration wizard that suggests values for your particular sticks
 * Two switchable preview views shows exactly where your stick is (live) and what the game will see (preview)
 * Starts by itself when the console boots
-* Changes apply immediately, no reboot needed
+* Changes apply immediately, no reboot needed (except if disabling the sysmodule)
 * Settings are per controller: the console's built-in/handheld controls, Joy-Cons and Pro Controllers, for all connected controllers.
 
 ## Usage notice
@@ -34,22 +34,24 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 1. Download the [newest release](https://github.com/xdpirate/DriftDenialNX/releases/latest), unpack the zip file, and copy its contents to the root of the SD card, overwriting and merging folders.
 2. Reboot the console into Atmosphere. The module starts automatically upon boot.
 
-## Usage
+## Basic usage
 
 1. Start **DriftDenialNX** from the Homebrew Menu.
 2. Choose the controller you want to set up in the **Controller** row.
-3. Look at the live stick view. If the dot(s) sits off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
-5. Press **X** to save. That is all: games now see the filtered input. Press + or the Home button to exit
-6. Play on with no drift!
+3. Either run the auto-calibration function, or read on to define values manually
+4. Look at the live stick view. If the dot(s) sit(s) off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
+5. 
+6. Press **X** to save. That is all: games now see the filtered input. Press + or the Home button to exit
+7. Play on with no drift!
 
-### Controls in the app
+### App controls
 
 | Button | Action |
 | --- | --- |
 | Up / Down | select a row |
 | Left / Right | change value |
 | L / R | change value by 5 |
-| A | confirm |
+| A | confirm / activate |
 | X | save |
 | Y | reset settings |
 | ZL | open diagnostics page |
@@ -57,10 +59,16 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 | - | toggle stick preview |
 | + | quit |
 
-Other settings on the main page:
+## Explanation of pages and their options
 
+### Main page
+
+This opens by default when the app is started, and when you return from the Diagnostics or Options page by pressing **ZL** or **ZR** again.
+
+* **Automatically calibrate**: launches an auto-calibration wizard that guides you through the process of measuring your stick drift and travel, in order to suggest values to use. Flip the option between left, right or both sticks, then press **A** to start the calibration.
+* **Dead zone**: the main option to eliminate drift. This sets how much of the stick's inner range should be ignored in order to cancel out drift. Set it to a few percent above your maximum drift for the best effect.
 * **Saturation point**: controls how far a stick has to be pushed before it reaches its maximum value. At 0%, any movement outside the deadzone is full deflection, at 100% it functions like normal. It's configurable per controller/slot. Stick previews show a green ring at the saturation point (if it's below 100%)
-* **Smooth edge**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off.
+* **Smooth edge/rescale**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off.
 * **Copy these deadzones to ALL controllers**: handy if you use several controllers with the same problem.
 
 Player slots follow the order in which the console assigned the controllers. If you swap which controller is Player 1, the settings stay with the slot, not the controller.
@@ -71,12 +79,13 @@ This page shows diagnostic information used for troubleshooting.
 
 ### Options page (ZR)
 
-* **Sysmodule**: shows whether the module is running and its process ID. Press **A** to start it if it is not running.
-* **Start at boot**: press **A** to turn the automatic start on or off (takes effect after a reboot).
+* **Start at boot**: whether the sysmodule should start at boot. Essentially an enable/disable toggle for the whole app. Takes effeect after a reboot.
 * **Write log files**: off by default. When on, the module and the app write log files to `sdmc:/config/DriftDenialNX`, to help with troubleshooting. Leave this off normally, because it writes to the SD card.
 * **Theme**: dark mode, light mode, and custom theme. Pressing **A** on the `Custom` option will open up a dialogue box where you can define custom colours. You can also define them in `smdc:/config/DriftDenialNX/config.ini`.
+* **Reboot console**: does what it says on the tin. Will prompt you if you have unsaved changes and offer to save.
+* **About DriftDenialNX**: shows information about the app and a URL to this repository.
 
-The module cannot be stopped while the console is running: Atmosphere's service manager would crash the console the next time anything uses controller input. To turn it off, set **Start at boot** to disabled, and reboot.
+The sysmodule cannot be stopped while the console is running: Atmosphere's service manager would crash the console the next time anything uses controller input. To turn it off, disable **Start at boot**, then reboot.
 
 The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is automatically generated by the app.
 
@@ -84,11 +93,10 @@ The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is a
 
 * **Header says `sysmodule: NOT running`.** Check that `atmosphere/contents/00FF000044444E58/`
   contains `exefs.nsp` and `flags/boot2.flag` (and that **Start at boot** is not disabled),
-  then reboot. You can also press **A** on the Sysmodule row of the diagnostics page to start
-  it right away. Turn on logging and attach `app_log.txt` when reporting a problem.
+  then reboot. Turn on logging and attach the text files generated in `config/DriftDenialNX` when reporting a problem.
 * **The console shows an error screen right after boot, or hangs at the Nintendo logo.** Delete
   `atmosphere/contents/00FF000044444E58` from the SD card on a PC (or only its `flags/boot2.flag`
-  to stop the automatic start) and report the problem.
+  to stop the automatic start) and report the problem. If there's been a major firmware upgrade, disable the sysmodule while you wait for me to release an update.
 * **Games do not seem to use the deadzone.** The filter only applies to games and homebrew, not to
   the Home menu or overlays. Make sure you pressed **X** to save, and that you set the deadzone
   for the controller that is actually in use.
@@ -125,13 +133,6 @@ own.
 ```
 tools/install_into_atmosphere.sh /path/to/Atmosphere
 ```
-
-### Layout
-
-* `sysmodule/`: the Atmosphere MITM sysmodule that intercepts the `hid` service
-* `app/`: the NRO configuration app
-* `common/`: config format and deadzone math shared by both (unit-tested on a PC)
-* `tests/`: host-side tests for the math and config parsing
 
 ## How it works
 
