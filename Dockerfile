@@ -37,12 +37,15 @@ RUN git clone https://github.com/switchbrew/libnx.git /tmp/libnx \
 
 # Atmosphere sources + prebuilt libraries (libstratosphere etc.), so each project
 # build only compiles our own few files.
+# (A release tag leaves git in "detached HEAD", and Atmosphere's makefiles then print "fatal: ref HEAD is not
+# a symbolic ref" on every build: the extra `checkout -B` puts the checkout on a local branch instead.)
 # tools/patch_atmosphere.sh relaxes the startup firmware check (minor versions) before libstratosphere is built.
 COPY tools/patch_atmosphere.sh /usr/local/bin/patch-atmosphere
 RUN chmod +x /usr/local/bin/patch-atmosphere \
  && git clone https://github.com/Atmosphere-NX/Atmosphere.git /opt/atmosphere \
  && cd /opt/atmosphere \
  && git checkout "${AMS_REF}" \
+ && git checkout -B driftdenialnx-build \
  && patch-atmosphere /opt/atmosphere \
  && make -C libraries/libstratosphere -j"$(nproc)" \
  && chmod -R a+rwX /opt/atmosphere
