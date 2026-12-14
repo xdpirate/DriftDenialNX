@@ -1,6 +1,13 @@
-# v1.1.2 (WIP)
+# v1.2.0
+### Features
+* **Auto-Calibration**: Added an option to auto-calibrate the analogue sticks. This measures your drift and stick travel around its perimeter to suggest deadzone and saturation point values for you.
+* An option to reboot the console has been added to the Options page (use when enabling/disabling the sysmodule auto-boot)
+
 ### UI
-* Adjusted text and location of button help on diag and options pages to match the button help on the main page
+* Scaled the header text font so it looks nicer
+* Fixed a bug that would make certain letters get cut off at the bottom
+* Adjusted text and location of the button hints on diagnostics and options pages to match the button hints on the main page.
+* Adjusted the names and layout of the options on the Options page
 * Removed some superfluous help text on the options page
 * Added an "About" section to the Options page
 

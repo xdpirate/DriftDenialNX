@@ -4,8 +4,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
+#include <initializer_list>
 #include "dz_config.hpp"
 #include "dz_filter.hpp"
+#include "dz_calibrate.hpp"
 
 static int mag(int32_t x, int32_t y) { return (int)std::lround(std::sqrt((double)x * x + (double)y * y)); }
 
@@ -120,6 +122,43 @@ int main() {
     { const char *t = "p1_saturation_left=250\np2_saturation_left=-5\np3_saturation_right=abc\np4_saturation_right=40\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d);
       assert(d.pad[0].sat_left == 100 && d.pad[1].sat_left == 0 && d.pad[2].sat_right == 0 && d.pad[3].sat_right == 40 && d.pad[3].sat_left == 100); }
     { const char *t = "[deadzone]\np1_left=4\np1_right=2\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d); assert(d.pad[0].sat_left == 100 && d.pad[0].sat_right == 100); }  // v1.0.1 file
+
+    // Calibration suggestions.
+    { bool cl = true;
+      assert(dz::SuggestDeadzone(0.0f, &cl) == 0 && !cl);              // no drift: no deadzone
+      assert(dz::SuggestDeadzone(0.0004f) == 0);                      // 0.04 %: still counts as none
+      assert(dz::SuggestDeadzone(0.001f) == 3);                       // 0.1 % .. 2 %: flat 3
+      assert(dz::SuggestDeadzone(0.0132f) == 3);
+      assert(dz::SuggestDeadzone(0.02f) == 3);
+      assert(dz::SuggestDeadzone(0.0205f) == 5);                      // above 2 %: rounded drift + 3 (2.05 -> 2)
+      assert(dz::SuggestDeadzone(0.024f) == 5);
+      assert(dz::SuggestDeadzone(0.026f) == 6);                       // 2.6 -> 3
+      assert(dz::SuggestDeadzone(0.047f) == 8);                       // 4.7 -> 5
+      assert(dz::SuggestDeadzone(0.47f, &cl) == 50 && !cl);           // 47 + 3 = 50 still fits
+      assert(dz::SuggestDeadzone(0.48f, &cl) == 50 && cl);            // 48 + 3 = 51: clamped, flagged
+      assert(dz::SuggestDeadzone(0.6f, &cl) == 50 && cl); }
+    { int s = -1;
+      assert(dz::SuggestSaturation(1.0f, 5, true, s) && s == 100);
+      assert(dz::SuggestSaturation(1.2f, 5, true, s) && s == 100);    // diagonals can exceed 1.0
+      assert(dz::SuggestSaturation(0.93f, 5, true, s) && s == 92);    // (0.93-0.05)/0.95 = 92.6 % -> 92
+      assert(dz::SuggestSaturation(0.8f, 0, false, s) && s == 80);    // smooth edge off: raw travel
+      assert(dz::SuggestSaturation(0.99f, 0, true, s) && s == 100);   // within 2 % of full: leave it alone
+      assert(!dz::SuggestSaturation(0.30f, 28, true, s));            // barely out of the deadzone: no advice
+      // The suggestion really makes the weakest direction read full through the actual filter.
+      for (float reach : {0.78f, 0.85f, 0.93f}) for (int d : {3, 8, 15}) for (bool rs : {true, false}) {
+          int sat; if (!dz::SuggestSaturation(reach, d, rs, sat)) continue;
+          int32_t x = static_cast<int32_t>(reach * dz::StickMax), y = 0;
+          dz::ApplyDeadzone(x, y, d, rs); dz::ApplySaturation(x, y, sat);
+          assert(x >= static_cast<int32_t>(0.985f * dz::StickMax)); } }
+    { assert(dz::StickFraction(0, 0) == 0.0f); assert(std::fabs(dz::StickFraction(32767, 0) - 1.0f) < 1e-4f);
+      assert(dz::CalSector(32767, 0) == dz::CalSectors / 2);          // pointing right
+      assert(dz::CalSector(0, 32767) == dz::CalSectors * 3 / 4);      // up
+      assert(dz::CalSector(-32767, 1) == dz::CalSectors - 1);         // left (just above the seam)
+      assert(dz::CalSector(-32767, -1) == 0);                         // left (just below the seam)
+      int seen[dz::CalSectors] = {};
+      for (int deg = 0; deg < 360; deg++) { const double a = deg * 3.14159265358979 / 180.0;
+          int k = dz::CalSector((int32_t)(30000 * std::cos(a)), (int32_t)(30000 * std::sin(a))); assert(k >= 0 && k < dz::CalSectors); seen[k]++; }
+      for (int k = 0; k < dz::CalSectors; k++) assert(seen[k] > 15); }   // a full circle reaches every sector
 
     puts("all tests passed");
     return 0;

@@ -23,16 +23,17 @@
 
 #include "../../common/dz_config.hpp"
 #include "../../common/dz_filter.hpp"
+#include "../../common/dz_calibrate.hpp"
 #include "font_data.h"
 #include "logo_data.h"
 
 namespace {
 
 constexpr int ScreenW = 1280, ScreenH = 720;
-constexpr const char *AppVersion = "v1.1.2";   // shown in the header and the About box; keep in sync with APP_VERSION in app/Makefile
+constexpr const char *AppVersion = "v1.2.0";   // shown in the header and the About box; keep in sync with APP_VERSION in app/Makefile
 
-enum Row { RowPad, RowLeft, RowRight, RowSatLeft, RowSatRight, RowRescale, RowCopyAll, RowCount };
-enum OptRow { OptModule, OptBoot, OptLogging, OptTheme, OptAbout, OptRowCount };
+enum Row { RowPad, RowCalibrate, RowLeft, RowRight, RowSatLeft, RowSatRight, RowRescale, RowCopyAll, RowCount };
+enum OptRow { OptBoot, OptLogging, OptTheme, OptReboot, OptAbout, OptRowCount };
 enum Page { PageMain, PageDiag, PageOptions };
 
 constexpr uint32_t Rgb(uint32_t r, uint32_t g, uint32_t b) { return r | (g << 8) | (b << 16) | 0xFF000000u; }
@@ -99,17 +100,22 @@ void Circle(float cx, float cy, float r, float thickness, uint32_t col, int alph
 
 int TextWidth(const char *s, int scale = 1) { return (int)std::strlen(s) * FontW * scale; }
 
+// scale 1 uses the normal font; scale 2 uses a font that was rendered at double size (smooth, not enlarged
+// pixels). Larger scales (not used so far) enlarge the double size font by whole pixels.
 void Text(int x, int y, const char *s, uint32_t col, int scale = 1) {
+    const bool large = scale >= 2;
+    const int cw = large ? FontLargeW : FontW, ch = large ? FontLargeH : FontH;
+    const int k = large ? scale / 2 : 1;   // extra whole-pixel enlargement on top of the chosen font
     for (; *s; s++, x += FontW * scale) {
         const unsigned c = (unsigned char)*s;
         if (c < 32 || c > 126) continue;
-        const uint8_t *g = FontData[c - 32];
-        for (int j = 0; j < FontH; j++)
-            for (int i = 0; i < FontW; i++) {
-                const int a = g[j * FontW + i];
+        const uint8_t *g = large ? FontLargeData[c - 32] : FontData[c - 32];
+        for (int j = 0; j < ch; j++)
+            for (int i = 0; i < cw; i++) {
+                const int a = g[j * cw + i];
                 if (!a) continue;
-                for (int sy = 0; sy < scale; sy++)
-                    for (int sx = 0; sx < scale; sx++) Blend(x + i * scale + sx, y + j * scale + sy, col, a);
+                for (int sy = 0; sy < k; sy++)
+                    for (int sx = 0; sx < k; sx++) Blend(x + i * k + sx, y + j * k + sy, col, a);
             }
     }
 }
@@ -273,27 +279,6 @@ bool g_module_running = false;
 bool g_module_state_unknown = false;
 u64  g_module_pid = 0;
 
-// Starts the sysmodule now (what Atmosphere does at boot). Returns the pm result.
-Result LaunchModule(u64 *pid_out) {
-    Result rc = pmshellInitialize();
-    if (R_FAILED(rc)) return rc;
-    NcmProgramLocation loc{};
-    loc.program_id = ModuleProgramId;
-    loc.storageID = NcmStorageId_None;
-    rc = pmshellLaunchProgram(0, &loc, pid_out);
-    pmshellExit();
-    return rc;
-}
-
-void ModuleResultText(char *out, size_t cap, const char *what, Result rc, u64 pid) {
-    if (R_SUCCEEDED(rc)) {
-        if (pid) snprintf(out, cap, "%s OK (pid %llu).", what, (unsigned long long)pid);
-        else     snprintf(out, cap, "%s OK.", what);
-    } else {
-        snprintf(out, cap, "%s FAILED: %04u-%04u (0x%x)", what, R_MODULE(rc) + 2000, R_DESCRIPTION(rc), (unsigned)rc);
-    }
-}
-
 // ---- Start at boot -----------------------------------------------------------------------------
 // Atmosphere starts the module at boot only if flags/boot2.flag exists; renaming it to boot2.flag.off
 // switches that off (and back on) without deleting anything.
@@ -310,6 +295,24 @@ BootState GetBootState() {
 
 bool SetBootEnabled(bool enable) {
     return enable ? rename(BootFlagOff, BootFlagOn) == 0 : rename(BootFlagOn, BootFlagOff) == 0;
+}
+
+// The Options page edits g_boot_wanted; the flag file is only renamed when the user saves (X).
+BootState g_boot_on_disk = BootMissing;
+bool      g_boot_wanted  = false;
+bool BootPending() { return g_boot_on_disk != BootMissing && g_boot_wanted != (g_boot_on_disk == BootEnabled); }
+
+// Reboots the console (spsm first, bpc as a fallback). Only returns if both failed.
+bool RebootConsole() {
+    if (R_SUCCEEDED(spsmInitialize())) {
+        spsmShutdown(true);
+        spsmExit();
+    }
+    if (R_SUCCEEDED(bpcInitialize())) {
+        bpcRebootSystem();
+        bpcExit();
+    }
+    return false;
 }
 
 // ---- Scrollable option lists -------------------------------------------------------------------
@@ -416,20 +419,7 @@ void ScanFlaggedModules(bool force) {
     closedir(d);
 }
 
-void DrawFlaggedModules(int x, int y) {
-    Text(x, y, "Modules with boot2.flag on the SD card:", ColDim);
-    y += 26;
-    if (!g_flagged_readable) { Text(x, y, "(cannot read atmosphere/contents)", ColDim); return; }
-    for (int i = 0; i < g_flagged_count; i++) {
-        char b[512];
-        snprintf(b, sizeof b, "%s  %s", g_flagged[i].name, g_module_state_unknown ? "?" : (g_flagged[i].running ? "running" : "NOT running"));
-        Text(x, y, b, (!g_module_state_unknown && !g_flagged[i].running) ? ColWarn : ColText);
-        y += 22;
-    }
-    if (g_flagged_count == 0) Text(x, y, "(none found)", ColDead);
-}
-
-// Diagnostic snapshot for bug reports; only written while "Write log files" is on.
+// Diagnostic snapshot for bug reports; only written while debug logging is on.
 void WriteAppLog(const dz::Config &c) {
     if (!c.logging) return;
     mkdir("sdmc:/config", 0777);
@@ -504,8 +494,15 @@ void DrawDiagnostics(const dz::Config &c, bool dirty, const char *status) {
     if (dirty) Text(480, 30, "unsaved changes", ColWarn);
 
     // Raw sticks of every style, for the first player slot and the built-in controls.
-    Text(60, 80, "Raw sticks (before filtering)", ColDim);
-    int y = 110;
+    {
+        char v[96];
+        if (g_module_state_unknown) snprintf(v, sizeof v, "Sysmodule: unknown (pm:dmnt unavailable)");
+        else if (g_module_running)  snprintf(v, sizeof v, "Sysmodule: running (pid %llu)", (unsigned long long)g_module_pid);
+        else                        snprintf(v, sizeof v, "Sysmodule: NOT running");
+        Text(60, 80, v, g_module_state_unknown ? ColWarn : (g_module_running ? ColGood : ColDead));
+    }
+    Text(60, 124, "Raw sticks (before filtering)", ColDim);
+    int y = 154;
     HidNpadHandheldState h; HidNpadFullKeyState f; HidNpadJoyDualState d; HidNpadJoyLeftState jl; HidNpadJoyRightState jr;
     bool ok;
     ok = hidGetNpadStatesHandheld(HidNpadIdType_Handheld, &h, 1) > 0;
@@ -519,8 +516,6 @@ void DrawDiagnostics(const dz::Config &c, bool dirty, const char *status) {
     ok = hidGetNpadStatesJoyRight(HidNpadIdType_No1, &jr, 1) > 0;
     DrawDebugLine(y, "Player 1  Joy-Con (R)", ok, jr.analog_stick_l, jr.analog_stick_r); y += 28;
 
-    ScanFlaggedModules(false);
-    DrawFlaggedModules(700, 80);
     y += 30;
     Text(60, y, "Connected controllers:", ColDim); y += 26;
     for (int i = 0; i < SelectorCount; i++) {
@@ -547,23 +542,15 @@ void DrawOptions(const dz::Config &c, int osel, bool dirty, const char *status, 
     auto Y = [&](int row) { return RowY(row, top, OptRowsTop, OptRowPitch, OptRowsVisible); };
 
     char v[96];
-    if (g_module_state_unknown)  snprintf(v, sizeof v, "unknown");
-    else if (g_module_running)   snprintf(v, sizeof v, "running (pid %llu)", (unsigned long long)g_module_pid);
-    else                         snprintf(v, sizeof v, "not running  -  A: start");
-    DrawRow(Y(OptModule), osel == OptModule, "Sysmodule", v, -1, g_module_running ? ColGood : ColDead);
-    {
-        const BootState bs = GetBootState();
-        const char *bv = bs == BootEnabled  ? "enabled  -  A: disable (takes effect after a reboot)"
-                       : bs == BootDisabled ? "disabled  -  A: enable (takes effect after a reboot)"
-                                            : "not installed (no boot2.flag found)";
-        DrawRow(Y(OptBoot), osel == OptBoot, "Start at boot", bv, -1, bs == BootEnabled ? ColGood : (bs == BootDisabled ? ColWarn : ColDead));
-    }
-    DrawRow(Y(OptLogging), osel == OptLogging, "Write log files (boot.txt, log.txt, ...)", c.logging ? "on  (press X to save)" : "off", -1, c.logging ? ColWarn : 0);
+    if (g_boot_on_disk == BootMissing) DrawRow(Y(OptBoot), osel == OptBoot, "Start at boot", "not installed (no boot2.flag found)", -1, ColDead);
+    else DrawRow(Y(OptBoot), osel == OptBoot, "Start at boot", g_boot_wanted ? "<  enabled  >" : "<  disabled  >", -1, g_boot_wanted ? ColGood : ColWarn);
+    DrawRow(Y(OptLogging), osel == OptLogging, "Activate debug logging", c.logging ? "<  yes  >" : "<  no  >", -1, c.logging ? ColWarn : 0);
     {
         const int m = (c.theme >= 0 && c.theme < dz::ThemeModeCount) ? c.theme : dz::ThemeDark;
         snprintf(v, sizeof v, m == dz::ThemeCustom ? "<  %s  >   A: edit colours" : "<  %s  >", ThemeModeLabel[m]);
         DrawRow(Y(OptTheme), osel == OptTheme, "Theme", v, -1);
     }
+    DrawRow(Y(OptReboot), osel == OptReboot, "Reboot console", "", -1);
     DrawRow(Y(OptAbout), osel == OptAbout, "About DriftDenialNX", "", -1);
 
     DrawScrollbar(OptRowsTop, OptRowPitch, OptRowsVisible, OptRowCount, top);
@@ -664,7 +651,235 @@ void DrawAbout() {
     TextCentered(cx, my + 172, "https://github.com/xdpirate/DriftDenialNX", ColAccent);
 }
 
-void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview, int &top) {
+// ---- Reboot confirmation (modal) -------------------------------------------------------------------
+void DrawReboot(bool unsaved) {
+    FillRect(0, 0, ScreenW, ScreenH, Rgb(0, 0, 0), 170);
+    SetPalette(dz::DarkTheme);
+    const int mw = 700, mh = 200, mx = (ScreenW - mw) / 2, my = (ScreenH - mh) / 2;
+    FillRect(mx - 2, my - 2, mw + 4, mh + 4, ColAccent);
+    FillRect(mx, my, mw, mh, ColBg);
+    TextCentered(ScreenW / 2, my + 32, "Reboot console", ColText, 2);
+    if (unsaved) {
+        TextCentered(ScreenW / 2, my + 100, "You have unsaved changes.", ColWarn);
+        TextCentered(ScreenW / 2, my + 150, "(A) reboot anyway  (X) save then reboot  (B) cancel", ColDim);
+    } else {
+        TextCentered(ScreenW / 2, my + 100, "Reboot the console now?", ColText);
+        TextCentered(ScreenW / 2, my + 150, "(A) reboot  (B) cancel", ColDim);
+    }
+}
+
+// ---- Automatic calibration (modal) ------------------------------------------------------------------
+// Step 1 measures how far the resting stick wanders from the center (drift) for 3 seconds and suggests a
+// deadzone just above it. Step 2 has the user rotate the stick around its edge to measure how far it really
+// reaches in every direction and suggests a saturation point. Nothing is changed until the user confirms.
+enum CalStep { CalRestReady, CalRest, CalRange, CalResult };
+enum CalTarget { CalLeft, CalRight, CalBoth, CalTargetCount };
+constexpr u64 CalGraceNs   = 1000000000ULL;   // time to take the thumb off the stick after pressing A (not measured)
+constexpr u64 CalMeasureNs = 3000000000ULL;   // the resting measurement itself
+const char *const CalTargetLabel[CalTargetCount] = {"Left stick", "Right stick", "Both sticks"};
+
+struct Calib {
+    bool open = false;
+    int  step = CalRestReady;
+    int  target = CalLeft;
+    int  pad_idx = 0;
+    u64  t0_ns = 0;                                  // when the resting measurement was started
+    float rest_max[2] = {};                          // largest resting distance from the center (fraction of full travel)
+    float sector_max[2][dz::CalSectors] = {};        // farthest the stick got in each direction (fraction of full travel)
+    bool  range_done = false;                        // false when the range step was skipped
+    const char *note = "";                           // short warning shown under the preview
+    // Results
+    int   sug_dz[2] = {};   bool dz_clamped[2] = {};
+    int   sug_sat[2] = {};  bool has_sat[2] = {};    float reach[2] = {};
+};
+
+bool CalUses(const Calib &c, int stick) { return c.target == CalBoth || c.target == stick; }
+
+int CalReached(const Calib &c, int stick) {
+    int n = 0;
+    for (int k = 0; k < dz::CalSectors; k++) if (c.sector_max[stick][k] >= dz::CalReachMin) n++;
+    return n;
+}
+
+bool CalRangeComplete(const Calib &c) {
+    for (int s = 0; s < 2; s++) if (CalUses(c, s) && CalReached(c, s) < dz::CalSectors) return false;
+    return true;
+}
+
+// Called every frame with the raw sticks; collects measurements and moves from step 1 to step 2.
+void CalSample(Calib &c, StickView l, StickView r, u64 now_ns) {
+    const StickView v[2] = {l, r};
+    if (c.step == CalRest) {
+        const u64 el = now_ns - c.t0_ns;
+        if (el >= CalGraceNs) {
+            for (int s = 0; s < 2; s++) {
+                if (!CalUses(c, s)) continue;
+                const float f = dz::StickFraction(v[s].x, v[s].y);
+                if (f > c.rest_max[s]) c.rest_max[s] = f;
+            }
+        }
+        if (el >= CalGraceNs + CalMeasureNs) c.step = CalRange;
+    } else if (c.step == CalRange) {
+        for (int s = 0; s < 2; s++) {
+            if (!CalUses(c, s)) continue;
+            const float f = dz::StickFraction(v[s].x, v[s].y);
+            if (f < 0.05f) continue;   // near the center the direction is meaningless
+            float &m = c.sector_max[s][dz::CalSector(v[s].x, v[s].y)];
+            if (f > m) m = f;
+        }
+        if (CalRangeComplete(c)) c.note = "";
+    }
+}
+
+void CalCompute(Calib &c, bool rescale) {
+    for (int s = 0; s < 2; s++) {
+        if (!CalUses(c, s)) continue;
+        c.sug_dz[s] = dz::SuggestDeadzone(c.rest_max[s], &c.dz_clamped[s]);
+        c.has_sat[s] = false;
+        if (c.range_done) {
+            float reach = 2.0f;   // the weakest direction decides: every direction should be able to reach full
+            for (int k = 0; k < dz::CalSectors; k++) if (c.sector_max[s][k] < reach) reach = c.sector_max[s][k];
+            c.reach[s] = reach > 1.0f ? 1.0f : reach;
+            c.has_sat[s] = dz::SuggestSaturation(c.reach[s], c.sug_dz[s], rescale, c.sug_sat[s]);
+        }
+    }
+}
+
+void CalApply(const Calib &c, dz::PadConfig &pc) {
+    if (CalUses(c, 0)) { pc.left  = c.sug_dz[0]; if (c.has_sat[0]) pc.sat_left  = c.sug_sat[0]; }
+    if (CalUses(c, 1)) { pc.right = c.sug_dz[1]; if (c.has_sat[1]) pc.sat_right = c.sug_sat[1]; }
+}
+
+// A small stick preview. Step 1: the red ring is the largest resting distance measured so far.
+// Step 2: the marks around the ring light up once a direction has been reached, and the dots show how far out.
+void DrawCalStick(float cx, float cy, float R, StickView v, const Calib &c, int stick) {
+    Circle(cx, cy, R, 0, ColField);
+    Circle(cx, cy, R, 2, ColDim);
+    FillRect((int)cx - (int)R, (int)cy, (int)(2 * R), 1, ColDim, 70);
+    FillRect((int)cx, (int)cy - (int)R, 1, (int)(2 * R), ColDim, 70);
+
+    if (c.step == CalRest && c.rest_max[stick] > 0.0f) {
+        const float rr = c.rest_max[stick] > 1.0f ? 1.0f : c.rest_max[stick];
+        Circle(cx, cy, R * rr, 0, ColDead, 90);
+        Circle(cx, cy, R * rr, 2, ColDead);
+    }
+    if (c.step == CalRange) {
+        const float pi = 3.14159265f;
+        for (int k = 0; k < dz::CalSectors; k++) {
+            const float a = -pi + (k + 0.5f) * 2.0f * pi / dz::CalSectors;
+            const float ca = std::cos(a), sa = -std::sin(a);   // screen y points down
+            const bool lit = c.sector_max[stick][k] >= dz::CalReachMin;
+            FillRect((int)(cx + ca * (R + 16)) - 5, (int)(cy + sa * (R + 16)) - 5, 10, 10, lit ? ColGood : ColDim, lit ? 255 : 90);
+            if (c.sector_max[stick][k] > 0.0f) {
+                const float m = c.sector_max[stick][k] > 1.0f ? 1.0f : c.sector_max[stick][k];
+                Circle(cx + ca * R * m, cy + sa * R * m, 3, 0, ColAccent);
+            }
+        }
+    }
+
+    float fx = v.x / dz::StickMax, fy = v.y / dz::StickMax;
+    const float m = std::sqrt(fx * fx + fy * fy);
+    if (m > 1.0f) { fx /= m; fy /= m; }
+    Circle(cx + fx * R, cy - fy * R, 7, 0, ColAccent);
+}
+
+void DrawCalibrate(const Calib &c, StickView l, StickView r, u64 now_ns) {
+    FillRect(0, 0, ScreenW, ScreenH, Rgb(0, 0, 0), 170);   // dim the page behind
+    SetPalette(dz::DarkTheme);                            // fixed colors, like the other dialogues
+    const int mw = 900, mh = 560, mx = (ScreenW - mw) / 2, my = (ScreenH - mh) / 2;
+    FillRect(mx - 2, my - 2, mw + 4, mh + 4, ColAccent);
+    FillRect(mx, my, mw, mh, ColBg);
+
+    const bool both = (c.target == CalBoth);
+    char t[96];
+    snprintf(t, sizeof t, "Calibrating %s", c.target == CalLeft ? "left stick" : (c.target == CalRight ? "right stick" : "both sticks"));
+    TextCentered(mx + mw / 2, my + 22, t, ColText, 2);
+    TextCentered(mx + mw / 2 + 1, my + 22, t, ColText, 2);   // drawn twice, 1 px apart: bold
+
+    const char *stick_word = both ? "sticks" : "stick";
+    const char *step_line = c.step == CalRange ? "Step 2 of 2  -  stick range"
+                          : c.step == CalResult ? "Results"
+                                                : "Step 1 of 2  -  resting drift";
+    TextCentered(mx + mw / 2, my + 76, step_line, ColDim);
+
+    const int cx_mid = mx + mw / 2;
+    const char *help[3] = {"", "", ""};
+    char big[64] = "";
+    uint32_t big_col = ColAccent;
+    const char *bottom = "(B) cancel";
+
+    if (c.step != CalResult) {
+        const int cy = my + 212, R = 85;
+        const StickView v[2] = {l, r};
+        const int n = both ? 2 : 1;
+        for (int i = 0; i < n; i++) {
+            const int s = both ? i : (c.target == CalRight ? 1 : 0);
+            const int cx = both ? (i == 0 ? cx_mid - 190 : cx_mid + 190) : cx_mid;
+            DrawCalStick((float)cx, (float)cy, (float)R, v[s], c, s);
+            char info[64];
+            if (c.step == CalRange) snprintf(info, sizeof info, "directions reached: %d / %d", CalReached(c, s), dz::CalSectors);
+            else if (c.step == CalRest) snprintf(info, sizeof info, "largest drift: %.1f%%", c.rest_max[s] * 100.0f);
+            else snprintf(info, sizeof info, "now: %.1f%% from center", dz::StickFraction(v[s].x, v[s].y) * 100.0f);
+            if (both) {
+                char lab[80]; snprintf(lab, sizeof lab, "%s   %s", s == 0 ? "LEFT" : "RIGHT", info);
+                TextCentered(cx, cy + R + 30, lab, ColDim);
+            } else {
+                TextCentered(cx, cy + R + 30, info, ColDim);
+            }
+        }
+        if (c.step == CalRestReady) {
+            help[0] = both ? "Let go of both sticks and leave them completely untouched." : "Let go of the stick and leave it completely untouched.";
+            help[1] = "If it drifts, let it sit where it drifts to: that drift is what is measured.";
+            help[2] = "Press A to start. The measurement takes 3 seconds.";
+            bottom = "(A) start  (B) cancel";
+        } else if (c.step == CalRest) {
+            const u64 el = now_ns - c.t0_ns;
+            if (el < CalGraceNs) {
+                snprintf(big, sizeof big, "Let go...");
+            } else {
+                const float left_s = (float)(CalGraceNs + CalMeasureNs - (el < CalGraceNs + CalMeasureNs ? el : CalGraceNs + CalMeasureNs)) / 1.0e9f;
+                snprintf(big, sizeof big, "Measuring...  %.1f s", left_s);
+            }
+            help[0] = both ? "Do not touch the sticks." : "Do not touch the stick.";
+            help[1] = "The largest drift seen during these 3 seconds is what counts.";
+        } else {
+            help[0] = both ? "Push both sticks as far as they will go, then rotate them slowly around the edge."
+                           : "Push the stick as far as it will go, then rotate it slowly around the edge.";
+            help[1] = "Make one or two slow, full circles. A mark lights up for each direction you reach.";
+            help[2] = "Press A when every mark is lit, or X to skip this step.";
+            bottom = "(A) done  (X) skip  (B) cancel";
+            (void)stick_word;
+        }
+        if (big[0]) TextCentered(cx_mid, my + 360, big, big_col, 2);
+        else if (c.note[0]) TextCentered(cx_mid, my + 372, c.note, ColWarn);
+        for (int i = 0; i < 3; i++) if (help[i][0]) TextCentered(cx_mid, my + 424 + i * 24, help[i], ColText);
+    } else {
+        int y = my + 120;
+        for (int s = 0; s < 2; s++) {
+            if (!CalUses(c, s)) continue;
+            char line[128];
+            Text(mx + 70, y, s == 0 ? "Left stick" : "Right stick", ColText); y += 26;
+            if (c.sug_dz[s] == 0) snprintf(line, sizeof line, "Resting drift: %.1f%%   ->   no deadzone needed (0%%)", c.rest_max[s] * 100.0f);
+            else snprintf(line, sizeof line, "Resting drift: %.1f%%   ->   suggested deadzone: %d%%", c.rest_max[s] * 100.0f, c.sug_dz[s]);
+            Text(mx + 90, y, line, ColText); y += 24;
+            if (c.dz_clamped[s]) { Text(mx + 90, y, "The drift is more than a deadzone can hide (limit 50%).", ColWarn); y += 24; }
+            if (!c.range_done) {
+                Text(mx + 90, y, "Range step skipped: saturation point stays as it is.", ColDim);
+            } else if (c.has_sat[s]) {
+                snprintf(line, sizeof line, "Reach at the edge: %.0f%%   ->   suggested saturation point: %d%%", c.reach[s] * 100.0f, c.sug_sat[s]);
+                Text(mx + 90, y, line, ColText);
+            } else {
+                Text(mx + 90, y, "The stick hardly leaves the deadzone: saturation point stays as it is.", ColWarn);
+            }
+            y += 44;
+        }
+        TextCentered(cx_mid, my + mh - 110, "Apply these values?", ColAccent, 2);
+        bottom = "(A) apply  (B) discard";
+    }
+    TextCentered(cx_mid, my + mh - 36, bottom, ColDim);
+}
+
+void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *status, StickView l, StickView r, bool have_sticks, bool preview, int &top, int cal_target) {
     FillRect(0, 0, ScreenW, ScreenH, ColBg);
     Text(60, 22, "DriftDenialNX", ColText, 2);
     Text(60 + TextWidth("DriftDenialNX", 2) + 12, 42, AppVersion, ColDim);
@@ -684,6 +899,8 @@ void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *st
     PadTitle(t, sizeof t, idx);
     snprintf(v, sizeof v, "<  %s  >", t);
     DrawRow(Y(RowPad), sel == RowPad, "Controller", v, -1, IsConnected(idx) ? ColGood : ColDim);
+    snprintf(v, sizeof v, "<  %s  >", CalTargetLabel[cal_target]);
+    DrawRow(Y(RowCalibrate), sel == RowCalibrate, "Automatically calibrate", v, -1);
     if (pc.left)  snprintf(v, sizeof v, "%d%%", pc.left);  else snprintf(v, sizeof v, "off");
     DrawRow(Y(RowLeft), sel == RowLeft, "Left stick deadzone", v, pc.left);
     if (pc.right) snprintf(v, sizeof v, "%d%%", pc.right); else snprintf(v, sizeof v, "off");
@@ -736,7 +953,36 @@ int main(int argc, char **argv) {
     u64 last_tick_write = 0;
     u64 rep_next_ns = 0;        // key repeat for the sliders: when the next repeat fires (0 = none)
     int rep_sel = -1;
+    Calib cal;
+    int cal_target = CalLeft;   // what the "Automatically calibrate" row will calibrate
     bool about_open = false;    // About box (modal)
+    bool reboot_open = false;   // reboot confirmation (modal)
+    bool reboot_unsaved = false;
+    g_boot_on_disk = GetBootState();
+    g_boot_wanted = (g_boot_on_disk == BootEnabled);
+    auto Unsaved = [&]() { return !SameConfig(cfg, saved) || BootPending(); };
+    // Writes the config and applies the pending boot flag change. Returns true on success.
+    auto DoSave = [&]() {
+        if (!SaveToSd(cfg)) {
+            snprintf(status, sizeof status, "SAVE FAILED (is the SD card writable?)");
+            return false;
+        }
+        saved = cfg;
+        if (BootPending()) {
+            if (SetBootEnabled(g_boot_wanted)) {
+                g_boot_on_disk = g_boot_wanted ? BootEnabled : BootDisabled;
+                snprintf(status, sizeof status, g_boot_wanted ? "Saved. Start at boot enabled (applies after a reboot)." : "Saved. Start at boot disabled (applies after a reboot).");
+                WriteAppLog(cfg);
+            } else {
+                g_boot_wanted = (g_boot_on_disk == BootEnabled);
+                snprintf(status, sizeof status, "Saved, but could not rename the boot flag on the SD card.");
+                return false;
+            }
+        } else {
+            snprintf(status, sizeof status, "Saved. The sysmodule applies it within a second.");
+        }
+        return true;
+    };
     bool preview_mode = false;  // main page: show what games see instead of the live stick
     int exit_countdown = -1;    // frames until the app closes itself after stopping the sysmodule
 
@@ -763,8 +1009,50 @@ int main(int argc, char **argv) {
         if (exit_countdown >= 0) {
             if (--exit_countdown < 0) break;
         } else {
-            if (about_open) {
+            if (cal.open) {
+                const u64 cnow = armTicksToNs(armGetSystemTick());
+                if (down & HidNpadButton_B) {
+                    cal.open = false;
+                    snprintf(status, sizeof status, "Calibration cancelled. Nothing was changed.");
+                } else if (cal.step == CalRestReady) {
+                    if (down & HidNpadButton_A) { cal.step = CalRest; cal.t0_ns = cnow; }
+                } else if (cal.step == CalRange) {
+                    if (down & HidNpadButton_A) {
+                        if (CalRangeComplete(cal)) {
+                            cal.range_done = true;
+                            CalCompute(cal, cfg.rescale);
+                            cal.step = CalResult;
+                        } else {
+                            cal.note = "Not every direction has been reached yet. Keep rotating.";
+                        }
+                    } else if (down & HidNpadButton_X) {
+                        cal.range_done = false;
+                        CalCompute(cal, cfg.rescale);
+                        cal.step = CalResult;
+                    }
+                } else if (cal.step == CalResult) {
+                    if (down & HidNpadButton_A) {
+                        CalApply(cal, cfg.pad[cal.pad_idx]);
+                        cal.open = false;
+                        snprintf(status, sizeof status, "Calibration applied. Press X to save.");
+                    }
+                }
+            } else if (about_open) {
                 if (down & (HidNpadButton_A | HidNpadButton_B)) about_open = false;
+            } else if (reboot_open) {
+                if (down & HidNpadButton_B) {
+                    reboot_open = false;
+                } else if (down & HidNpadButton_A) {
+                    reboot_open = false;
+                    RebootConsole();
+                    snprintf(status, sizeof status, "Could not reboot the console.");
+                } else if ((down & HidNpadButton_X) && reboot_unsaved) {
+                    reboot_open = false;
+                    if (DoSave()) {
+                        RebootConsole();
+                        snprintf(status, sizeof status, "Saved, but could not reboot the console.");
+                    }
+                }
             } else if (ed.open) {
                 // Modal colour editor: it owns all input while it is open.
                 if (ed.previewing) {
@@ -812,8 +1100,22 @@ int main(int argc, char **argv) {
             } else if (page == PageOptions) {
                 if (down & HidNpadButton_Up)   osel = WrapSel(osel - 1, OptRowCount);
                 if (down & HidNpadButton_Down) osel = WrapSel(osel + 1, OptRowCount);
-                if (osel == OptTheme && (down & (HidNpadButton_Left | HidNpadButton_Right))) {
+                const bool lr = (down & (HidNpadButton_Left | HidNpadButton_Right)) != 0;
+                if (osel == OptTheme && lr) {
                     cfg.theme = WrapSel(cfg.theme + ((down & HidNpadButton_Left) ? -1 : 1), dz::ThemeModeCount);
+                    confirm_quit = false;
+                }
+                if (osel == OptBoot && (lr || (down & HidNpadButton_A))) {
+                    if (g_boot_on_disk == BootMissing) {
+                        snprintf(status, sizeof status, "No boot2.flag found for the sysmodule. Reinstall it into atmosphere/contents.");
+                    } else {
+                        g_boot_wanted = !g_boot_wanted;
+                    }
+                    confirm_quit = false;
+                }
+                if (osel == OptLogging && (lr || (down & HidNpadButton_A))) {
+                    cfg.logging = !cfg.logging;
+                    WriteAppLog(cfg);
                     confirm_quit = false;
                 }
                 if (down & HidNpadButton_A) {
@@ -826,35 +1128,11 @@ int main(int argc, char **argv) {
                         } else {
                             cfg.theme = WrapSel(cfg.theme + 1, dz::ThemeModeCount);
                         }
+                    } else if (osel == OptReboot) {
+                        reboot_unsaved = Unsaved();
+                        reboot_open = true;
                     } else if (osel == OptAbout) {
                         about_open = true;
-                    } else if (osel == OptLogging) {
-                        cfg.logging = !cfg.logging;
-                        WriteAppLog(cfg);
-                    } else if (osel == OptBoot) {
-                        const BootState bs = GetBootState();
-                        if (bs == BootMissing) {
-                            snprintf(status, sizeof status, "No boot2.flag found for the sysmodule. Reinstall it into atmosphere/contents.");
-                        } else if (SetBootEnabled(bs == BootDisabled)) {
-                            snprintf(status, sizeof status, bs == BootDisabled ? "Start at boot ENABLED. Reboot to apply." : "Start at boot DISABLED. Reboot to apply.");
-                            WriteAppLog(cfg);
-                        } else {
-                            snprintf(status, sizeof status, "Could not rename the boot flag on the SD card.");
-                        }
-                    } else if (osel == OptModule) {
-                        if (g_module_state_unknown) {
-                            snprintf(status, sizeof status, "Cannot control the sysmodule (pm:dmnt unavailable).");
-                        } else if (g_module_running) {
-                            // Stopping is deliberately not offered: Atmosphere's service manager keeps a
-                            // session to every mitm module and aborts (console crash) on the next lookup of
-                            // the mitm'd service after that module is terminated.
-                            snprintf(status, sizeof status, "Cannot stop it safely (the system would crash). Disable \"Start at boot\" and reboot instead.");
-                        } else {
-                            u64 pid = 0;
-                            const Result rc = LaunchModule(&pid);
-                            ModuleResultText(status, sizeof status, "Start", rc, pid);
-                            WriteAppLog(cfg);
-                        }
                     }
                 }
             } else {
@@ -891,6 +1169,8 @@ int main(int argc, char **argv) {
                     confirm_quit = false;
                     if (sel == RowPad) {
                         psel = WrapSel(psel + (delta < 0 ? -1 : 1), SelectorCount);
+                    } else if (sel == RowCalibrate) {
+                        cal_target = WrapSel(cal_target + (delta < 0 ? -1 : 1), CalTargetCount);
                     } else if (sel == RowLeft || sel == RowRight) {
                         int &p = (sel == RowLeft) ? pc.left : pc.right;
                         p += delta;
@@ -909,6 +1189,18 @@ int main(int argc, char **argv) {
                     confirm_quit = false;
                     if (sel == RowRescale) cfg.rescale = !cfg.rescale;
                     else if (sel == RowPad) psel = WrapSel(psel + 1, SelectorCount);
+                    else if (sel == RowCalibrate) {
+                        StickView ta{}, tb{};
+                        if (ReadSticks(PadIndexForSelector(psel), ta, tb)) {
+                            cal = Calib{};
+                            cal.open = true;
+                            cal.target = cal_target;
+                            cal.pad_idx = PadIndexForSelector(psel);
+                            status[0] = '\0';
+                        } else {
+                            snprintf(status, sizeof status, "No controller connected in this slot, so there is nothing to calibrate.");
+                        }
+                    }
                     else if (sel == RowCopyAll) {
                         const dz::PadConfig src = pc;
                         for (int i = 0; i < dz::PadCount; i++) cfg.pad[i] = src;
@@ -927,19 +1219,14 @@ int main(int argc, char **argv) {
             }
 
             if (down & HidNpadButton_X) {
-                if (SaveToSd(cfg)) {
-                    saved = cfg;
-                    snprintf(status, sizeof status, "Saved. The sysmodule applies it within a second.");
-                } else {
-                    snprintf(status, sizeof status, "SAVE FAILED (is the SD card writable?)");
-                }
+                DoSave();
                 confirm_quit = false;
             }
 
             if ((down & HidNpadButton_Minus) && page == PageMain) preview_mode = !preview_mode;
 
             if (down & HidNpadButton_Plus) {
-                if (SameConfig(cfg, saved) || confirm_quit) break;
+                if (!Unsaved() || confirm_quit) break;
                 confirm_quit = true;
                 snprintf(status, sizeof status, "Unsaved changes! Press + again to quit anyway, X to save.");
             }
@@ -956,15 +1243,24 @@ int main(int argc, char **argv) {
         // Sticks of the selected controller.
         StickView l{}, r{};
         const bool have_sticks = ReadSticks(PadIndexForSelector(psel), l, r);
+        const u64 frame_ns = armTicksToNs(armGetSystemTick());
+        if (cal.open) {
+            if (!have_sticks) {
+                cal.open = false;
+                snprintf(status, sizeof status, "The controller was disconnected. Calibration cancelled.");
+            } else {
+                CalSample(cal, l, r, frame_ns);
+            }
+        }
 
         u32 stride_bytes;
         g_px = static_cast<u32 *>(framebufferBegin(&fb, &stride_bytes));
         g_stride = stride_bytes / 4;
-        const bool dirty_now = !SameConfig(cfg, saved);
+        const bool dirty_now = Unsaved();
         SetPalette((ed.open && ed.previewing) ? ed.col : PaletteFor(cfg));
         if (page == PageDiag)         DrawDiagnostics(cfg, dirty_now, status);
         else if (page == PageOptions) DrawOptions(cfg, osel, dirty_now, status, opt_top);
-        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks, preview_mode, main_top);
+        else                          DrawMain(cfg, sel, psel, dirty_now, status, l, r, have_sticks, preview_mode, main_top, cal_target);
         if (ed.open && !ed.previewing) {
             DrawEditor(ed);
         } else if (ed.open) {
@@ -973,6 +1269,8 @@ int main(int argc, char **argv) {
             TextCentered(ScreenW / 2, ScreenH - 28, "PREVIEW of the edited colours  -  press any button to return to the editor", ColText);
         }
         if (about_open) DrawAbout();
+        if (reboot_open) DrawReboot(reboot_unsaved);
+        if (cal.open) DrawCalibrate(cal, l, r, frame_ns);
         framebufferEnd(&fb);
     }
 

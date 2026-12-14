@@ -1,8 +1,13 @@
 # DriftDenialNX
 
-**Hides analogue stick drift on a Nintendo Switch.**
+**Eliminates Nintendo Switch stick drift through software**
 
-![App screenshot](screenshot.jpg)
+![App screenshot](screenshot0.jpg)
+
+<div style="text-align: center;">
+  <img src="screenshot1.jpg" width="49%" />
+  <img src="screenshot2.jpg" width="49%" />
+</div>
 
 Worn or defective analogue sticks can report small movements even when you are not touching them (commonly known as "drift"), which makes characters walk and cameras spin by themselves without any input. DriftDenialNX adds a configurable deadzone to each stick of each controller, so the small unwanted movements are filtered out before the game receives them. It runs in the background on homebrewed consoles running [Atmosphere](https://github.com/Atmosphere-NX/Atmosphere), works in games and homebrew, and you configure it with a small app.
 
@@ -10,18 +15,17 @@ Worn or defective analogue sticks can report small movements even when you are n
 
 ## Features
 
-* Set a deadzone from 1 to 50% separately for the left and right stick.
-* Settings are per controller: the console's built-in controls (Switch Lite or handheld mode), Joy-Cons (single or as a pair) and Pro Controllers, for Players 1 to 8.
-* A live preview shows exactly where your stick is and what the game will see.
-* Changes apply immediately, no reboot needed.
-* Starts by itself when the console boots.
+* Set a deadzone from 1 to 50% per stick (a percentage of the stick's range that will be ignored)
+* Set a saturation point from 0-100% (how far to push the stick before it registers at its maximum)
+* An automatic calibration wizard that suggests values for your particular sticks
+* Two switchable preview views shows exactly where your stick is (live) and what the game will see (preview)
+* Starts by itself when the console boots
+* Changes apply immediately, no reboot needed
+* Settings are per controller: the console's built-in/handheld controls, Joy-Cons and Pro Controllers, for all connected controllers.
 
-Tested and working on:
+## Usage notice
 
-* Switch Lite (built-in sticks) with Atmosphere 1.12.2 and firmwares 23.5.0 and 23.6.0
-* Switch V1 (handheld mode and Joy-Cons over BT) with Atmopshere 1.12.2 on firmwares 20.5.0 and 23.5.0
-
-Keep in mind that a software solution such as this merely *hides* the drift, it does not repair the stick. If the drift gets worse, or exceeds the limits of the program, you should either [change out the stick module](https://www.ifixit.com/Guide/Left+Joy-Con+Joystick+Replacement/113182), or buy a new one. 
+Keep in mind that a software solution such as this can merely *hide* the drift, it does not repair the stick. If the drift gets worse, or exceeds the limits of the program, you should either [change out the stick module](https://www.ifixit.com/Guide/Left+Joy-Con+Joystick+Replacement/113182), or buy a new one. 
 
 If you have to buy a new one, I urge you to buy a quality 3rd party controller (such as one from 8bitdo), to avoid having the same problem down the line in 6 months, and to avoid supporting manufacturers that release defective products.
 
