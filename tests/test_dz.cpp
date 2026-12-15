@@ -45,23 +45,23 @@ int main() {
 
     // Config round trip + clamping + junk tolerance.
     { dz::Config c; c.pad[dz::PadHandheld].left = 7; c.pad[dz::PadHandheld].right = 3; c.pad[0].left = 12; c.pad[7].right = 50;
-      c.rescale = false; c.logging = true;
-      char buf[2048]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
+      c.pad[0].rescale_left = false; c.pad[1].rescale_right = false; c.logging = true;
+      char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
       dz::Config d; dz::ParseConfig(buf, n, d);
       assert(d.pad[dz::PadHandheld].left == 7 && d.pad[dz::PadHandheld].right == 3);
       assert(d.pad[0].left == 12 && d.pad[0].right == 0 && d.pad[7].right == 50 && d.pad[3].left == 0);
-      assert(!d.rescale && d.logging); }
+      assert(!d.pad[0].rescale_left && d.pad[0].rescale_right && d.pad[1].rescale_left && !d.pad[1].rescale_right && d.pad[dz::PadHandheld].rescale_left && d.logging); }
     { const char *t = "[deadzone]\r\nhandheld_left = 99\r\nhandheld_right=-4\r\np2_left=5\r\np9_left=5\r\n; comment\r\nrescale=0\r\nbogus\r\nfoo=bar\r\n";
       dz::Config d; dz::ParseConfig(t, strlen(t), d);
-      assert(d.pad[dz::PadHandheld].left == 50 && d.pad[dz::PadHandheld].right == 0 && !d.rescale && d.pad[1].left == 5 && !d.logging); }
+      assert(d.pad[dz::PadHandheld].left == 50 && d.pad[dz::PadHandheld].right == 0 && !d.pad[0].rescale_left && !d.pad[0].rescale_right && !d.pad[dz::PadHandheld].rescale_left && d.pad[1].left == 5 && !d.logging); }
     { dz::Config d; d.pad[2].left = 5; dz::ParseConfig("", 0, d); assert(d.pad[2].left == 5); }  // absent keys keep value
-    { dz::Config c; for (int i = 0; i < dz::PadCount; i++) { c.pad[i].left = 50; c.pad[i].right = 50; }
-      char buf[2048]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
-      // The sysmodule reads the file through a 2 KB buffer: every deadzone key must sit before the
+    { dz::Config c; for (int i = 0; i < dz::PadCount; i++) { c.pad[i].left = 50; c.pad[i].right = 50; c.pad[i].sat_left = 100; c.pad[i].sat_right = 100; c.pad[i].neg_left = 90; c.pad[i].neg_right = 90; }
+      char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
+      // The sysmodule reads the file through a 4 KB buffer: every filter key must sit before the
       // (app-only) [theme] section, and that section must come last.
-      const char *th = strstr(buf, "[theme]"); assert(th != nullptr && static_cast<size_t>(th - buf) < 1400);
+      const char *th = strstr(buf, "[theme]"); assert(th != nullptr && static_cast<size_t>(th - buf) < 2400);
       assert(strstr(th + 1, "[") == nullptr && strstr(th, "[deadzone]") == nullptr);
-      assert(n < 2000);
+      assert(n < 3200);
       dz::Config d; dz::ParseConfig(buf, n, d); for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].left == 50 && d.pad[i].right == 50); }
     { dz::Config d; char buf[64]; size_t n = dz::FormatConfig(buf, sizeof buf, d); assert(n < sizeof buf); }  // tiny buffer is safe
 
@@ -70,7 +70,7 @@ int main() {
 
     // Theme round trip.
     { dz::Config c; c.theme = dz::ThemeCustom; c.custom[dz::ColorBg] = 0xFF0000; c.custom[dz::ColorAccent] = 0x00ff7f; c.custom[dz::ColorField] = 0x000001;
-      char buf[2048]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
+      char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
       dz::Config d; dz::ParseConfig(buf, n, d);
       assert(d.theme == dz::ThemeCustom && d.custom[dz::ColorBg] == 0xFF0000 && d.custom[dz::ColorAccent] == 0x00FF7F && d.custom[dz::ColorField] == 1);
       assert(d.custom[dz::ColorText] == dz::DarkTheme[dz::ColorText]);
@@ -92,11 +92,32 @@ int main() {
     // An old (v1.0.0) config without a [theme] section loads as the dark theme.
     { const char *t = "[general]\nrescale=1\nlogging=0\n[deadzone]\np1_left=4\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d); assert(d.theme == dz::ThemeDark && d.pad[0].left == 4); }
 
-    // A file cut off at the sysmodule's 2 KB read still yields all deadzones.
-    { dz::Config c; for (int i = 0; i < dz::PadCount; i++) { c.pad[i].left = 33; c.pad[i].right = 44; } c.theme = dz::ThemeCustom;
-      char buf[2048]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
-      dz::Config d; dz::ParseConfig(buf, n < 2047 ? n : 2047, d);
-      for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].left == 33 && d.pad[i].right == 44); }
+    // A file cut off at the sysmodule's 4 KB read still yields every filter setting (worst case: all keys set).
+    { dz::Config c; for (int i = 0; i < dz::PadCount; i++) { c.pad[i].left = 33; c.pad[i].right = 44; c.pad[i].sat_left = 11; c.pad[i].sat_right = 22; c.pad[i].neg_left = 55; c.pad[i].neg_right = 66; c.pad[i].rescale_left = (i % 2 == 0); c.pad[i].rescale_right = (i % 3 == 0); } c.theme = dz::ThemeCustom;
+      char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
+      dz::Config d; dz::ParseConfig(buf, n < 4095 ? n : 4095, d);
+      for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].left == 33 && d.pad[i].right == 44 && d.pad[i].sat_left == 11 && d.pad[i].sat_right == 22 && d.pad[i].neg_left == 55 && d.pad[i].neg_right == 66 && d.pad[i].rescale_left == (i % 2 == 0) && d.pad[i].rescale_right == (i % 3 == 0)); }
+
+    // Negative deadzone.
+    { int32_t x = 600, y = -800; dz::ApplyNegativeDeadzone(x, y, 0); assert(x == 600 && y == -800); }            // off
+    { int32_t x = 0, y = 0; dz::ApplyNegativeDeadzone(x, y, 50); assert(x == 0 && y == 0); }                      // centered stays centered
+    { int32_t x = 1, y = 0; dz::ApplyNegativeDeadzone(x, y, 20); assert(std::abs(x - 6554) <= 2 && y == 0); }     // tiny push starts at 20 %
+    { int32_t x = 32767, y = 0; dz::ApplyNegativeDeadzone(x, y, 20); assert(x == 32767); }                        // full stays full
+    { int32_t x = 16384, y = 0; dz::ApplyNegativeDeadzone(x, y, 20); assert(std::abs(x - 19660) <= 3); }          // 0.2 + 0.5 * 0.8 = 0.6
+    { int32_t x = 3, y = -4; dz::ApplyNegativeDeadzone(x, y, 30); assert(x > 0 && y < 0 && std::abs(x * 4 + y * 3) <= 12); }   // direction kept
+    { int32_t x = 5, y = 0; dz::ApplyNegativeDeadzone(x, y, 100); assert(std::abs(x - static_cast<int32_t>(0.9f * 32767)) <= 40); }  // clamped to 90 %
+    { int32_t x = 32767, y = 32767; dz::ApplyNegativeDeadzone(x, y, 30); assert(mag(x, y) <= 32768); }          // corners stay in range
+    { int prev = -1; for (int v = 0; v <= 32767; v += 41) { int32_t x = v, y = 0; dz::ApplyNegativeDeadzone(x, y, 25); assert(x >= prev); prev = x; } }
+    // Order: the deadzone still swallows drift first; the negative deadzone only lifts what survives it.
+    { int32_t x = 600, y = 500; dz::FilterStick(x, y, 3, true, 100, 40); assert(x == 0 && y == 0); }
+    { int32_t x = 1100, y = 0; dz::FilterStick(x, y, 3, true, 100, 40); assert(x > static_cast<int32_t>(0.4f * 32767) - 5); }     // just past the deadzone -> ~40 %
+    { int32_t x = 32767, y = 0; dz::FilterStick(x, y, 10, true, 70, 40); assert(x == 32767); }                      // saturation still reaches full
+    { int32_t x = static_cast<int32_t>(32767 * 0.7 * 0.9 + 32767 * 0.1), y = 0; dz::FilterStick(x, y, 10, true, 70, 40); assert(x >= 32767 - 4); }
+    { dz::Config d; for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].neg_left == 0 && d.pad[i].neg_right == 0 && d.pad[i].rescale_left && d.pad[i].rescale_right); }
+    { const char *t = "[general]\nrescale=0\n[deadzone]\np1_rescale=1\np3_negative_left=95\np3_negative_right=-3\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d);
+      assert(d.pad[0].rescale_left && d.pad[0].rescale_right && !d.pad[1].rescale_left && !d.pad[dz::PadHandheld].rescale_right && d.pad[2].neg_left == 90 && d.pad[2].neg_right == 0); }   // v1.2.0 global / v1.2.1 per-pad rescale migrate
+    { const char *t = "[deadzone]\np2_rescale=0\np2_rescale_right=1\np4_rescale_left=0\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d);
+      assert(!d.pad[1].rescale_left && d.pad[1].rescale_right && !d.pad[3].rescale_left && d.pad[3].rescale_right && d.pad[0].rescale_left); }   // per-stick keys override   // v1.2.0 global rescale migrates; per-pad overrides
 
     // Saturation point.
     { int32_t x = 600, y = -800; dz::ApplySaturation(x, y, 100); assert(x == 600 && y == -800); }   // off
@@ -115,7 +136,7 @@ int main() {
     // Saturation config: default, round trip, clamping, old files.
     { dz::Config d; for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].sat_left == 100 && d.pad[i].sat_right == 100); }
     { dz::Config c; c.pad[0].sat_left = 0; c.pad[0].sat_right = 61; c.pad[dz::PadHandheld].sat_left = 73; c.pad[3].sat_right = 100;
-      char buf[2048]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
+      char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
       dz::Config d; dz::ParseConfig(buf, n, d);
       assert(d.pad[0].sat_left == 0 && d.pad[0].sat_right == 61 && d.pad[dz::PadHandheld].sat_left == 73 && d.pad[dz::PadHandheld].sat_right == 100);
       assert(d.pad[3].sat_right == 100 && d.pad[5].sat_left == 100 && d.pad[5].sat_right == 100); }

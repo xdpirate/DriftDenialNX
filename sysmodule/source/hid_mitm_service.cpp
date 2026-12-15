@@ -38,24 +38,22 @@ namespace ams::mitm::dzhid {
          * Firmware mirrors a controller's sticks into several style lifos (a Joy-Con pair shows up in
          * joy_dual, a single Joy-Con in joy_left/joy_right, a Pro Controller in full_key, the built-in
          * controls in handheld ...), so we filter all of them rather than guessing which one a game reads. */
-        void FilterLifo(HidNpadCommonLifo &lifo, int left, int right, bool rescale, int sat_left, int sat_right) {
+        void FilterLifo(HidNpadCommonLifo &lifo, const ::dz::PadConfig &p) {
             for (auto &entry : lifo.storage) {
-                ::dz::ApplyDeadzone(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, left, rescale);
-                ::dz::ApplyDeadzone(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, right, rescale);
-                /* Saturation point: after the deadzone, per stick. */
-                ::dz::ApplySaturation(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, sat_left);
-                ::dz::ApplySaturation(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, sat_right);
+                /* Per stick: deadzone -> (smooth edge) -> saturation point -> negative deadzone. */
+                ::dz::FilterStick(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, p.left,  p.rescale_left, p.sat_left,  p.neg_left);
+                ::dz::FilterStick(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, p.right, p.rescale_right, p.sat_right, p.neg_right);
             }
         }
 
-        void FilterNpadEntry(HidNpadSharedMemoryEntry &e, int left, int right, bool rescale, int sat_left, int sat_right) {
+        void FilterNpadEntry(HidNpadSharedMemoryEntry &e, const ::dz::PadConfig &p) {
             HidNpadInternalState &st = e.internal_state;
-            FilterLifo(st.full_key_lifo,   left, right, rescale, sat_left, sat_right);
-            FilterLifo(st.handheld_lifo,   left, right, rescale, sat_left, sat_right);
-            FilterLifo(st.joy_dual_lifo,   left, right, rescale, sat_left, sat_right);
-            FilterLifo(st.joy_left_lifo,   left, right, rescale, sat_left, sat_right);
-            FilterLifo(st.joy_right_lifo,  left, right, rescale, sat_left, sat_right);
-            FilterLifo(st.system_ext_lifo, left, right, rescale, sat_left, sat_right);
+            FilterLifo(st.full_key_lifo,   p);
+            FilterLifo(st.handheld_lifo,   p);
+            FilterLifo(st.joy_dual_lifo,   p);
+            FilterLifo(st.joy_left_lifo,   p);
+            FilterLifo(st.joy_right_lifo,  p);
+            FilterLifo(st.system_ext_lifo, p);
         }
 
         /* One of these exists per client process that obtained an applet resource. */
@@ -91,8 +89,8 @@ namespace ams::mitm::dzhid {
                         const bool filter_active = !s.passthrough && dzrt::AnyFilterConfigured(s);
                         if (first || filter_active != last_active) {
                             dzrt::Log("  slot %d: filter %s (handheld=%d/%d p1=%d/%d passthrough=%d)", m_slot,
-                                      filter_active ? "ON" : "off", s.left[NpadHandheldIndex], s.right[NpadHandheldIndex],
-                                      s.left[0], s.right[0], s.passthrough ? 1 : 0);
+                                      filter_active ? "ON" : "off", s.pad[NpadHandheldIndex].left, s.pad[NpadHandheldIndex].right,
+                                      s.pad[0].left, s.pad[0].right, s.passthrough ? 1 : 0);
                             last_active = filter_active;
                             first = false;
                         }
@@ -109,11 +107,10 @@ namespace ams::mitm::dzhid {
 
                             /* Entries 0..7 = Player 1..8 (Joy-Cons, Pro Controllers, ...), 8 = handheld /
                              * built-in controls, 9 = "other" (left untouched). Each has its own deadzones. */
-                            const bool this_entry = (i < ::dz::PadCount) && (s.left[i] > 0 || s.right[i] > 0 ||
-                                                                                 s.sat_left[i] < ::dz::MaxSaturation || s.sat_right[i] < ::dz::MaxSaturation);
+                            const bool this_entry = (i < ::dz::PadCount) && dzrt::PadFilterActive(s.pad[i]);
                             if (filter_active && this_entry) {
                                 std::memcpy(std::addressof(m_scratch), esrc, EntrySize);
-                                FilterNpadEntry(m_scratch, s.left[i], s.right[i], s.rescale, s.sat_left[i], s.sat_right[i]);
+                                FilterNpadEntry(m_scratch, s.pad[i]);
                                 std::memcpy(edst, std::addressof(m_scratch), EntrySize);
                             } else {
                                 std::memcpy(edst, esrc, EntrySize);

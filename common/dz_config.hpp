@@ -20,6 +20,7 @@ constexpr const char *ConfigTmp   = "sdmc:/config/DriftDenialNX/config.tmp";
 constexpr int MinPercent = 1;   // smallest active deadzone
 constexpr int MaxPercent = 50;  // hard cap: beyond this, replace the stick
 constexpr int MaxSaturation = 100;  // saturation point: 100 = off (default), 0 = any movement is full deflection
+constexpr int MaxNegative = 90;     // negative deadzone: 0 = off (default); the smallest output a moved stick produces, in % of travel
 
 // Controllers, in the order of the HID npad array: 0..7 = Player 1..8, 8 = Handheld
 // (the Switch Lite's built-in controls, or Joy-Cons attached to a console in handheld mode).
@@ -33,11 +34,15 @@ struct PadConfig {
     int right = 0;
     int sat_left  = MaxSaturation;   // percent of travel at which the stick reads full (after the deadzone); 100 = off
     int sat_right = MaxSaturation;
+    int neg_left  = 0;      // negative deadzone (percent of travel); 0 = off
+    int neg_right = 0;
+    bool rescale_left  = true;   // smooth edge: remap [deadzone..max] -> [0..max] (no "jump" at the edge); per stick
+    bool rescale_right = true;
 };
 
 // ---- Theme (used by the app only; the sysmodule just parses and ignores it) ----------------------
 // Colors are 0xRRGGBB. The [theme] section is written LAST in the file: the sysmodule only reads the
-// first 2 KB of config.ini, so if the file ever outgrows that, only theme data is cut off.
+// first 4 KB of config.ini, so if the file ever outgrows that, only theme data is cut off.
 enum ThemeMode { ThemeDark = 0, ThemeLight = 1, ThemeCustom = 2, ThemeModeCount = 3 };
 
 enum ThemeColor {
@@ -58,7 +63,6 @@ constexpr uint32_t LightTheme[ThemeColorCount] = {
 
 struct Config {
     PadConfig pad[PadCount];
-    bool rescale = true;    // remap [deadzone..max] -> [0..max] (no "jump" at the edge)
     bool logging = false;   // sysmodule writes boot.txt / log.txt (diagnostics only)
     int  theme = ThemeDark; // ThemeMode
     uint32_t custom[ThemeColorCount] = {
@@ -76,6 +80,10 @@ inline int ClampPercent(int v) {
 
 inline int ClampSaturation(int v) {
     return v < 0 ? 0 : (v > MaxSaturation ? MaxSaturation : v);
+}
+
+inline int ClampNegative(int v) {
+    return v < 0 ? 0 : (v > MaxNegative ? MaxNegative : v);
 }
 
 // Minimal, allocation-free atoi (optional sign, decimal digits, stops at the first other char).
@@ -147,7 +155,9 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
         while (kend > p && (kend[-1] == ' ' || kend[-1] == '\t' || kend[-1] == '\r')) *--kend = '\0';
         const char *val = eq + 1;
 
-        if      (strcmp(p, "rescale") == 0) { c.rescale = (ParseInt(val) != 0); continue; }
+        // Older files: v1.2.0 has one global "rescale" and v1.2.1 one "<pad>_rescale" per controller. Both are
+        // applied to the sticks they cover; "<pad>_rescale_left/right" (written now) override them.
+        if      (strcmp(p, "rescale") == 0) { const bool r = (ParseInt(val) != 0); for (int i = 0; i < PadCount; i++) c.pad[i].rescale_left = c.pad[i].rescale_right = r; continue; }
         else if (strcmp(p, "logging") == 0) { c.logging = (ParseInt(val) != 0); continue; }
         else if (strcmp(p, "theme") == 0) {
             while (*val == ' ' || *val == '\t') val++;
@@ -183,6 +193,11 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
         else if (strcmp(us + 1, "right") == 0) c.pad[idx].right = ClampPercent(ParseInt(val));
         else if (strcmp(us + 1, "saturation_left") == 0)  c.pad[idx].sat_left  = ClampSaturation(ParseInt(val));
         else if (strcmp(us + 1, "saturation_right") == 0) c.pad[idx].sat_right = ClampSaturation(ParseInt(val));
+        else if (strcmp(us + 1, "negative_left") == 0)    c.pad[idx].neg_left  = ClampNegative(ParseInt(val));
+        else if (strcmp(us + 1, "negative_right") == 0)   c.pad[idx].neg_right = ClampNegative(ParseInt(val));
+        else if (strcmp(us + 1, "rescale") == 0)          c.pad[idx].rescale_left = c.pad[idx].rescale_right = (ParseInt(val) != 0);
+        else if (strcmp(us + 1, "rescale_left") == 0)     c.pad[idx].rescale_left  = (ParseInt(val) != 0);
+        else if (strcmp(us + 1, "rescale_right") == 0)    c.pad[idx].rescale_right = (ParseInt(val) != 0);
     }
 }
 
@@ -202,15 +217,18 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
     add("; DriftDenialNX configuration\n"
         "; deadzone = percent of full stick travel, 0 = off, max %d\n"
         "; saturation_left/right = percent of travel (after the deadzone) at which that stick reads full, 100 = off\n"
+        "; negative_left/right = smallest output (percent of travel) once the stick moves, 0 = off, max %d\n"
+        "; rescale_left/right = smooth edge (1 = on)\n"
         "; handheld = built-in controls / handheld mode, p1..p8 = controller in player slot 1..8\n"
         "[general]\n"
-        "rescale=%d\n"
         "logging=%d\n"
         "[deadzone]\n",
-        MaxPercent, c.rescale ? 1 : 0, c.logging ? 1 : 0);
+        MaxPercent, MaxNegative, c.logging ? 1 : 0);
     for (int i = 0; i < PadCount; i++) {
         add("%s_left=%d\n%s_right=%d\n%s_saturation_left=%d\n%s_saturation_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right),
             PadKey(i), ClampSaturation(c.pad[i].sat_left), PadKey(i), ClampSaturation(c.pad[i].sat_right));
+        add("%s_negative_left=%d\n%s_negative_right=%d\n%s_rescale_left=%d\n%s_rescale_right=%d\n", PadKey(i), ClampNegative(c.pad[i].neg_left), PadKey(i), ClampNegative(c.pad[i].neg_right),
+            PadKey(i), c.pad[i].rescale_left ? 1 : 0, PadKey(i), c.pad[i].rescale_right ? 1 : 0);
     }
     // Keep this section last (see the note above ThemeMode).
     add("[theme]\n; theme = dark | light | custom;  color_* = html colors (rrggbb), used by the custom theme\ntheme=%s\n", ThemeName(c.theme));

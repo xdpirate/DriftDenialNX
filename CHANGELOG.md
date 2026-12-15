@@ -1,3 +1,21 @@
+# v1.3.0
+### Features
+* **Negative deadzone**: New option (per stick, per controller, 0-90%) for games that have a deadzone of their own. As soon as the stick moves past your deadzone, its output starts at the negative deadzone value instead of 0, and rises smoothly to full at the saturation point. It is applied last, after the deadzone, rescale and saturation point. Stick previews show a blue ring where the output starts (if the value is above 0%).
+* **Rescale** is now a per-stick setting ("Rescale (left stick)" / "Rescale (right stick)") instead of one global value (still on by default). Existing config files keep working: the old global/per-controller value is applied to the sticks it covered until you save again.
+
+### UI
+* Pressing B on the diagnostics and options pages now takes you back to the main page (button hints updated)
+* The About dialogue now shows a QR code that points to the GitHub repository
+* Renamed options on the main page to make them easier to tell apart: "Deadzone (left stick)" / "(right stick)", "Saturation point (left stick)" / "(right stick)", "Negative deadzone (left stick)" / "(right stick)", "Rescale (left stick)" / "(right stick)", "Auto-calibration" and "Copy above settings to all controller slots"
+* Options that trigger an action instead of just changing a value now show an `(A)` hint in the value field (auto-calibration, copy settings, custom theme, reboot console, about). The old "A: edit colours" and "press A" texts are gone
+* The "Start at boot" value on the Options page is no longer green, to match the other options
+* "Write log files" is now called "Activate debug logging"
+
+### Behind the scenes
+* The config file is now read through a 4 KB buffer (was 2 KB) to make room for the new per-controller settings, and gains `<pad>_negative_left`, `<pad>_negative_right`, `<pad>_rescale_left` and `<pad>_rescale_right` keys (the old global `rescale` key is no longer written)
+* Added `tools/gen_qr.py`, which generates the QR code header used by the About dialogue
+* The sysmodule and the app's preview now share a single filter function, so the preview can never disagree with what games see
+
 # v1.2.0
 ### Features
 * **Auto-Calibration**: Added an option to auto-calibrate the analogue sticks. This measures your drift and stick travel around its perimeter to suggest deadzone and saturation point values for you.

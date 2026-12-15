@@ -15,9 +15,10 @@ Worn or defective analogue sticks can report small movements even when you are n
 
 ## Features
 
+* An automatic calibration wizard that suggests values for your particular sticks
 * Set a deadzone from 1 to 50% per stick (a percentage of the stick's range that will be ignored)
 * Set a saturation point from 0-100% (how far to push the stick before it registers at its maximum)
-* An automatic calibration wizard that suggests values for your particular sticks
+* Set a negative deadzone from 0-90% (for games with their own deadzone: the stick's output starts at this value as soon as it moves)
 * Two switchable preview views shows exactly where your stick is (live) and what the game will see (preview)
 * Starts by itself when the console boots
 * Changes apply immediately, no reboot needed (except if disabling the sysmodule)
@@ -40,7 +41,7 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 1. Start **DriftDenialNX** from the Homebrew Menu.
 2. Choose the controller you want to set up in the **Controller** row.
 3. Either run the auto-calibration function, or read on to define values manually
-4. Look at the live stick view. If the dot(s) sit(s) off-center while you are not touching the stick, that is your drift. Raise the **Left stick deadzone** or **Right stick deadzone** until the preview says `games see: CENTERED`, then add another % or two for good measure.
+4. Look at the live stick view. If the dot(s) sit(s) off-center while you are not touching the stick, that is your drift. Raise the **Deadzone (left stick)** or **Deadzone (right stick)** until the preview says `games see: CENTERED`, then add another % or two for good measure.
 5. Press **X** to save. That is all: games now see the filtered input. Press + or the Home button to exit
 6. Play on with no drift!
 
@@ -52,6 +53,7 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 | Left / Right | change value |
 | L / R | change value by 5 |
 | A | confirm / activate |
+| B | back to main page |
 | X | save |
 | Y | reset settings |
 | ZL | open diagnostics page |
@@ -65,25 +67,26 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 
 This opens by default when the app is started, and when you return from the Diagnostics or Options page by pressing **ZL** or **ZR** again.
 
-* **Automatically calibrate**: launches an auto-calibration wizard that guides you through the process of measuring your stick drift and travel, in order to suggest values to use. Flip the option between left, right or both sticks, then press **A** to start the calibration.
-* **Dead zone**: the main option to eliminate drift. This sets how much of the stick's inner range should be ignored in order to cancel out drift. Set it to a few percent above your maximum drift for the best effect.
+* **Auto-calibration**: launches an auto-calibration wizard that guides you through the process of measuring your stick drift and travel, in order to suggest values to use. Flip the option between left, right or both sticks, then press **A** to start the calibration.
+* **Deadzone**: the main option to eliminate drift. This sets how much of the stick's inner range should be ignored in order to cancel out drift. Set it to a few percent above your maximum drift for the best effect.
 * **Saturation point**: controls how far a stick has to be pushed before it reaches its maximum value. At 0%, any movement outside the deadzone is full deflection, at 100% it functions like normal. It's configurable per controller/slot. Stick previews show a green ring at the saturation point (if it's below 100%)
-* **Smooth edge/rescale**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off.
-* **Copy these deadzones to ALL controllers**: handy if you use several controllers with the same problem.
+* **Negative deadzone**: the opposite of a deadzone, for games that have a deadzone of their own that you can't turn off. Normally a game ignores small stick movements, so a slightly moved stick does nothing. With a negative deadzone, the moment the stick moves (past your own deadzone, so drift is still ignored), the output jumps to this value and then rises smoothly to 100% at full tilt, so the game's own deadzone is skipped. At 0% it is off. Start around 5-15% and raise it until the game reacts immediately. Don't set it so high that tiny movements turn into big ones. Stick previews show a blue ring where the output starts (if it's above 0%). It is applied last, after the deadzone, rescale and saturation point, so it is always safe to combine with them. Keep a deadzone set that is above your drift, or the drift will be lifted too.
+* **Rescale**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off. This is set per stick, per controller.
+* **Copy above settings to all controller slots**: handy if you use several controllers with the same problem.
 
 Player slots follow the order in which the console assigned the controllers. If you swap which controller is Player 1, the settings stay with the slot, not the controller.
 
 ### Diagnostics page (ZL)
 
-This page shows diagnostic information used for troubleshooting.
+This page shows diagnostic information used for troubleshooting. Press **B** or **ZL** to go back to the main page.
 
 ### Options page (ZR)
 
 * **Start at boot**: whether the sysmodule should start at boot. Essentially an enable/disable toggle for the whole app. Takes effeect after a reboot.
-* **Write log files**: off by default. When on, the module and the app write log files to `sdmc:/config/DriftDenialNX`, to help with troubleshooting. Leave this off normally, because it writes to the SD card.
+* **Activate debug logging**: off by default. When on, the module and the app write log files to `sdmc:/config/DriftDenialNX`, to help with troubleshooting. Leave this off normally, because it writes to the SD card.
 * **Theme**: dark mode, light mode, and custom theme. Pressing **A** on the `Custom` option will open up a dialogue box where you can define custom colours. You can also define them in `smdc:/config/DriftDenialNX/config.ini`.
 * **Reboot console**: does what it says on the tin. Will prompt you if you have unsaved changes and offer to save.
-* **About DriftDenialNX**: shows information about the app and a URL to this repository.
+* **About DriftDenialNX**: shows information about the app, a URL to this repository and a QR code for it.
 
 The sysmodule cannot be stopped while the console is running: Atmosphere's service manager would crash the console the next time anything uses controller input. To turn it off, disable **Start at boot**, then reboot.
 

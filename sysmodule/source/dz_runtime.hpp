@@ -7,16 +7,17 @@
 namespace ams::dzrt {
 
 struct Settings {
-    int  left[::dz::PadCount];
-    int  right[::dz::PadCount];
-    int  sat_left[::dz::PadCount];
-    int  sat_right[::dz::PadCount];
-    bool rescale;
+    ::dz::PadConfig pad[::dz::PadCount];
     bool passthrough;  // config app is open -> hand out raw input
 };
 
 void StartConfigThread();
 Settings GetSettings();
+
+// True if this controller has any filtering configured.
+inline bool PadFilterActive(const ::dz::PadConfig &p) {
+    return p.left > 0 || p.right > 0 || p.sat_left < ::dz::MaxSaturation || p.sat_right < ::dz::MaxSaturation || p.neg_left > 0 || p.neg_right > 0;
+}
 
 // True if any controller has a deadzone configured.
 bool AnyFilterConfigured(const Settings &s);

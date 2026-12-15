@@ -9,12 +9,14 @@ namespace {
 constexpr s64 PollIntervalMs      = 250;
 constexpr s64 PreviewTimeoutMs    = 1500;  // raw passthrough lasts this long after the last preview tick
 
-std::atomic<int>  g_left[::dz::PadCount];
-std::atomic<int>  g_right[::dz::PadCount];
-std::atomic<int>  g_sat_l[::dz::PadCount] = {100, 100, 100, 100, 100, 100, 100, 100, 100};  // 100 = saturation off
-std::atomic<int>  g_sat_r[::dz::PadCount] = {100, 100, 100, 100, 100, 100, 100, 100, 100};
-static_assert(::dz::PadCount == 9, "update the g_sat_l / g_sat_r initializers");
-std::atomic<bool> g_rescale{true};
+// One live copy of every controller's settings (each field is read and written on its own).
+struct AtomicPad {
+    std::atomic<int>  left{0}, right{0};
+    std::atomic<int>  sat_left{::dz::MaxSaturation}, sat_right{::dz::MaxSaturation};   // 100 = saturation off
+    std::atomic<int>  neg_left{0}, neg_right{0};                                       // 0 = negative deadzone off
+    std::atomic<bool> rescale_left{true}, rescale_right{true};
+};
+AtomicPad g_pad[::dz::PadCount];
 std::atomic<bool> g_logging{false};
 std::atomic<s64>  g_preview_last_ns{0};  // time of the last PreviewPing from the config app (0 = never)
 
@@ -73,26 +75,33 @@ s64 ReadSmallFile(const char *path, char *buf, size_t cap) {
 
 // Publishes a parsed config; logs when something changed (only if logging is on).
 void Apply(const ::dz::Config &c) {
-    bool changed = (c.rescale != g_rescale.load());
+    bool changed = false;
     for (int i = 0; i < ::dz::PadCount; i++) {
-        if (c.pad[i].left != g_left[i].load() || c.pad[i].right != g_right[i].load() || c.pad[i].sat_left != g_sat_l[i].load() || c.pad[i].sat_right != g_sat_r[i].load()) changed = true;
+        const ::dz::PadConfig &p = c.pad[i];
+        const AtomicPad &a = g_pad[i];
+        if (p.left != a.left.load() || p.right != a.right.load() || p.sat_left != a.sat_left.load() || p.sat_right != a.sat_right.load() ||
+            p.neg_left != a.neg_left.load() || p.neg_right != a.neg_right.load() || p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load()) changed = true;
     }
     g_logging.store(c.logging);
     if (changed) {
-        char line[160];
+        char line[400];
         size_t n = 0;
-        for (int i = 0; i < ::dz::PadCount && n + 16 < sizeof(line); i++) {
-            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d ", ::dz::PadKey(i), c.pad[i].left, c.pad[i].right, c.pad[i].sat_left, c.pad[i].sat_right));
+        for (int i = 0; i < ::dz::PadCount && n + 40 < sizeof(line); i++) {
+            const ::dz::PadConfig &p = c.pad[i];
+            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0));
         }
-        Log("config: %s rescale=%d", line, c.rescale ? 1 : 0);
+        Log("config (deadzone L/R, saturation L/R, negative L/R, rescale L/R): %s", line);
     }
     for (int i = 0; i < ::dz::PadCount; i++) {
-        g_left[i].store(c.pad[i].left);
-        g_right[i].store(c.pad[i].right);
-        g_sat_l[i].store(c.pad[i].sat_left);
-        g_sat_r[i].store(c.pad[i].sat_right);
+        g_pad[i].left.store(c.pad[i].left);
+        g_pad[i].right.store(c.pad[i].right);
+        g_pad[i].sat_left.store(c.pad[i].sat_left);
+        g_pad[i].sat_right.store(c.pad[i].sat_right);
+        g_pad[i].neg_left.store(c.pad[i].neg_left);
+        g_pad[i].neg_right.store(c.pad[i].neg_right);
+        g_pad[i].rescale_left.store(c.pad[i].rescale_left);
+        g_pad[i].rescale_right.store(c.pad[i].rescale_right);
     }
-    g_rescale.store(c.rescale);
 }
 
 }  // namespace
@@ -119,7 +128,7 @@ void ConfigThreadFunc(void *) {
 
         if (mounted) {
             if (!logged_mount) { Log("sd card mounted"); logged_mount = true; }
-            char buf[2048];
+            char buf[4096];
 
             const s64 n = ReadSmallFile(::dz::ConfigPath, buf, sizeof(buf));
             if (n >= 0) {
@@ -268,19 +277,22 @@ Settings GetSettings() {
     const s64 last = g_preview_last_ns.load();
     Settings s{};
     for (int i = 0; i < ::dz::PadCount; i++) {
-        s.left[i]  = g_left[i].load();
-        s.right[i] = g_right[i].load();
-        s.sat_left[i]  = g_sat_l[i].load();
-        s.sat_right[i] = g_sat_r[i].load();
+        s.pad[i].left      = g_pad[i].left.load();
+        s.pad[i].right     = g_pad[i].right.load();
+        s.pad[i].sat_left  = g_pad[i].sat_left.load();
+        s.pad[i].sat_right = g_pad[i].sat_right.load();
+        s.pad[i].neg_left  = g_pad[i].neg_left.load();
+        s.pad[i].neg_right = g_pad[i].neg_right.load();
+        s.pad[i].rescale_left  = g_pad[i].rescale_left.load();
+        s.pad[i].rescale_right = g_pad[i].rescale_right.load();
     }
-    s.rescale     = g_rescale.load();
     s.passthrough = last != 0 && (NowNs() - last) < PreviewTimeoutMs * 1000000LL;
     return s;
 }
 
 bool AnyFilterConfigured(const Settings &s) {
     for (int i = 0; i < ::dz::PadCount; i++) {
-        if (s.left[i] > 0 || s.right[i] > 0 || s.sat_left[i] < ::dz::MaxSaturation || s.sat_right[i] < ::dz::MaxSaturation) return true;
+        if (PadFilterActive(s.pad[i])) return true;
     }
     return false;
 }
@@ -292,7 +304,7 @@ void EarlyReadConfig() {
     FsFile f;
     if (R_FAILED(fsFsOpenFile(std::addressof(sd), "/config/DriftDenialNX/config.ini", FsOpenMode_Read, std::addressof(f)))) return;
     ON_SCOPE_EXIT { fsFileClose(std::addressof(f)); };
-    char buf[2048];
+    char buf[4096];
     u64 got = 0;
     if (R_FAILED(fsFileRead(std::addressof(f), 0, buf, sizeof(buf) - 1, FsReadOption_None, std::addressof(got)))) return;
     ::dz::Config c;
