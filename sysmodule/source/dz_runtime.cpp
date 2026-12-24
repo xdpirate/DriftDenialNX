@@ -13,6 +13,7 @@ constexpr s64 PreviewTimeoutMs    = 1500;  // raw passthrough lasts this long af
 struct AtomicPad {
     std::atomic<int>  left{0}, right{0};
     std::atomic<int>  sat_left{::dz::MaxSaturation}, sat_right{::dz::MaxSaturation};   // 100 = saturation off
+    std::atomic<int>  curve_left{0}, curve_right{0};                                   // 0 = response curve off
     std::atomic<int>  neg_left{0}, neg_right{0};                                       // 0 = negative deadzone off
     std::atomic<bool> rescale_left{true}, rescale_right{true};
 };
@@ -80,23 +81,25 @@ void Apply(const ::dz::Config &c) {
         const ::dz::PadConfig &p = c.pad[i];
         const AtomicPad &a = g_pad[i];
         if (p.left != a.left.load() || p.right != a.right.load() || p.sat_left != a.sat_left.load() || p.sat_right != a.sat_right.load() ||
-            p.neg_left != a.neg_left.load() || p.neg_right != a.neg_right.load() || p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load()) changed = true;
+            p.curve_left != a.curve_left.load() || p.curve_right != a.curve_right.load() || p.neg_left != a.neg_left.load() || p.neg_right != a.neg_right.load() || p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load()) changed = true;
     }
     g_logging.store(c.logging);
     if (changed) {
-        char line[400];
+        char line[480];
         size_t n = 0;
         for (int i = 0; i < ::dz::PadCount && n + 40 < sizeof(line); i++) {
             const ::dz::PadConfig &p = c.pad[i];
-            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0));
+            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.curve_left, p.curve_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0));
         }
-        Log("config (deadzone L/R, saturation L/R, negative L/R, rescale L/R): %s", line);
+        Log("config (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R): %s", line);
     }
     for (int i = 0; i < ::dz::PadCount; i++) {
         g_pad[i].left.store(c.pad[i].left);
         g_pad[i].right.store(c.pad[i].right);
         g_pad[i].sat_left.store(c.pad[i].sat_left);
         g_pad[i].sat_right.store(c.pad[i].sat_right);
+        g_pad[i].curve_left.store(c.pad[i].curve_left);
+        g_pad[i].curve_right.store(c.pad[i].curve_right);
         g_pad[i].neg_left.store(c.pad[i].neg_left);
         g_pad[i].neg_right.store(c.pad[i].neg_right);
         g_pad[i].rescale_left.store(c.pad[i].rescale_left);
@@ -281,6 +284,8 @@ Settings GetSettings() {
         s.pad[i].right     = g_pad[i].right.load();
         s.pad[i].sat_left  = g_pad[i].sat_left.load();
         s.pad[i].sat_right = g_pad[i].sat_right.load();
+        s.pad[i].curve_left  = g_pad[i].curve_left.load();
+        s.pad[i].curve_right = g_pad[i].curve_right.load();
         s.pad[i].neg_left  = g_pad[i].neg_left.load();
         s.pad[i].neg_right = g_pad[i].neg_right.load();
         s.pad[i].rescale_left  = g_pad[i].rescale_left.load();

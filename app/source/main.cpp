@@ -31,9 +31,9 @@
 namespace {
 
 constexpr int ScreenW = 1280, ScreenH = 720;
-constexpr const char *AppVersion = "v1.3.0";   // shown in the header and the About box; keep in sync with APP_VERSION in app/Makefile
+constexpr const char *AppVersion = "v1.4.0";   // shown in the header and the About box; keep in sync with APP_VERSION in app/Makefile
 
-enum Row { RowPad, RowCalibrate, RowLeft, RowRight, RowSatLeft, RowSatRight, RowNegLeft, RowNegRight, RowRescaleLeft, RowRescaleRight, RowCopyAll, RowCount };
+enum Row { RowPad, RowCalibrate, RowLeft, RowRight, RowSatLeft, RowSatRight, RowNegLeft, RowNegRight, RowCurveLeft, RowCurveRight, RowRescaleLeft, RowRescaleRight, RowCopyAll, RowCount };
 enum OptRow { OptBoot, OptLogging, OptTheme, OptReboot, OptAbout, OptRowCount };
 enum Page { PageMain, PageDiag, PageOptions };
 
@@ -182,7 +182,7 @@ bool SameConfig(const dz::Config &a, const dz::Config &b) {
     for (int i = 0; i < dz::PadCount; i++) {
         const dz::PadConfig &p = a.pad[i], &q = b.pad[i];
         if (p.left != q.left || p.right != q.right || p.sat_left != q.sat_left || p.sat_right != q.sat_right ||
-            p.neg_left != q.neg_left || p.neg_right != q.neg_right || p.rescale_left != q.rescale_left || p.rescale_right != q.rescale_right) return false;
+            p.neg_left != q.neg_left || p.neg_right != q.neg_right || p.curve_left != q.curve_left || p.curve_right != q.curve_right || p.rescale_left != q.rescale_left || p.rescale_right != q.rescale_right) return false;
     }
     return true;
 }
@@ -190,10 +190,10 @@ bool SameConfig(const dz::Config &a, const dz::Config &b) {
 struct StickView { int32_t x, y; };
 
 // preview = false: the live stick as the hardware reports it. preview = true: what games will see with the
-// chosen deadzone / smooth edge / saturation point / negative deadzone (the "games see" label always judges the raw stick).
-void DrawStickPanel(int px, int py, int pw, const char *title, StickView raw, int percent, int saturation, int negative, bool rescale, bool preview, uint32_t accent) {
+// chosen deadzone / smooth edge / saturation point / response curve / negative deadzone (the "games see" label always judges the raw stick).
+void DrawStickPanel(int px, int py, int pw, const char *title, StickView raw, int percent, int saturation, int curve, int negative, bool rescale, bool preview, uint32_t accent) {
     StickView s = raw;
-    if (preview) dz::FilterStick(s.x, s.y, percent, rescale, saturation, negative);
+    if (preview) dz::FilterStick(s.x, s.y, percent, rescale, saturation, curve, negative);
     FillRect(px, py, pw, 330, ColPanel);
     TextCentered(px + pw / 2, py + 10, title, preview ? ColWarn : ColGood, 1);   // live = green, preview = orange
 
@@ -220,6 +220,36 @@ void DrawStickPanel(int px, int py, int pw, const char *title, StickView raw, in
     const float m = std::sqrt(fx * fx + fy * fy);
     if (m > 1.0f) { fx /= m; fy /= m; }
     Circle(cx + fx * R, cy - fy * R, 7, 0, accent);
+
+    if (curve != 0) {
+        // Response curve graph, left of the stick circle: push (x) -> output (y). The dotted diagonal is the
+        // untouched straight line; the curve includes the negative deadzone if one is set. The dot shows
+        // where the stick is right now (after the deadzone and saturation point, which feed the curve).
+        const int gw = 130, gx = px + 25, gy = (int)cy - 60;
+        FillRect(gx - 1, gy - 1, gw + 2, gw + 2, ColField);
+        FillRect(gx - 1, gy - 1, gw + 2, 1, ColDim, 120);
+        FillRect(gx - 1, gy + gw, gw + 2, 1, ColDim, 120);
+        FillRect(gx - 1, gy - 1, 1, gw + 2, ColDim, 120);
+        FillRect(gx + gw, gy - 1, 1, gw + 2, ColDim, 120);
+        for (int i = 0; i < gw; i += 4) FillRect(gx + i, gy + gw - 1 - i, 2, 2, ColDim, 140);   // straight line
+        const float nf = negative / 100.0f;
+        auto Out = [&](float m) { return m <= 0.0f ? 0.0f : nf + (1.0f - nf) * dz::CurveOut(m, curve); };
+        int prev_y = gy + gw - 1;
+        for (int i = 0; i < gw; i++) {
+            const float o = Out((float)i / (gw - 1));
+            const int yy = gy + gw - 1 - (int)std::lround(o * (gw - 1));
+            const int y0 = yy < prev_y ? yy : prev_y, y1 = yy < prev_y ? prev_y : yy;
+            FillRect(gx + i, y0 - 1, 1, y1 - y0 + 3, accent);
+            prev_y = yy;
+        }
+        StickView t = raw;
+        dz::ApplyDeadzone(t.x, t.y, percent, rescale);
+        dz::ApplySaturation(t.x, t.y, saturation);
+        float tm = std::sqrt((float)t.x * t.x + (float)t.y * t.y) / dz::StickMax;
+        if (tm > 1.0f) tm = 1.0f;
+        if (tm > 0.0f) Circle(gx + tm * (gw - 1), gy + gw - 1 - Out(tm) * (gw - 1), 5, 0, ColWarn);
+        TextCentered(gx + gw / 2, gy + gw + 10, "response curve", ColDim);
+    }
 
     const double mag = std::sqrt((double)s.x * s.x + (double)s.y * s.y);
     const double raw_mag = std::sqrt((double)raw.x * raw.x + (double)raw.y * raw.y);
@@ -486,7 +516,7 @@ void WriteAppLog(const dz::Config &c) {
     for (int i = 0; i < SelectorCount; i++) {
         const int idx = PadIndexForSelector(i);
         char t[96]; PadTitle(t, sizeof t, idx);
-        fprintf(f, "  %-44s deadzone L %d%% R %d%%, saturation L %d%% R %d%%, negative L %d%% R %d%%, rescale L %s R %s\n", t, c.pad[idx].left, c.pad[idx].right, c.pad[idx].sat_left, c.pad[idx].sat_right, c.pad[idx].neg_left, c.pad[idx].neg_right, c.pad[idx].rescale_left ? "on" : "off", c.pad[idx].rescale_right ? "on" : "off");
+        fprintf(f, "  %-44s deadzone L %d%% R %d%%, saturation L %d%% R %d%%, curve L %d%% R %d%%, negative L %d%% R %d%%, rescale L %s R %s\n", t, c.pad[idx].left, c.pad[idx].right, c.pad[idx].sat_left, c.pad[idx].sat_right, c.pad[idx].curve_left, c.pad[idx].curve_right, c.pad[idx].neg_left, c.pad[idx].neg_right, c.pad[idx].rescale_left ? "on" : "off", c.pad[idx].rescale_right ? "on" : "off");
     }
     fclose(f);
 }
@@ -903,8 +933,8 @@ void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *st
 
     const int idx = PadIndexForSelector(psel);
     const dz::PadConfig &pc = c.pad[idx];
-    DrawStickPanel(60, 66, 560, preview ? "LEFT STICK (preview)" : "LEFT STICK (live)", l, pc.left, pc.sat_left, pc.neg_left, pc.rescale_left, preview, ColAccent);
-    DrawStickPanel(660, 66, 560, preview ? "RIGHT STICK (preview)" : "RIGHT STICK (live)", r, pc.right, pc.sat_right, pc.neg_right, pc.rescale_right, preview, ColAccent);
+    DrawStickPanel(60, 66, 560, preview ? "LEFT STICK (preview)" : "LEFT STICK (live)", l, pc.left, pc.sat_left, pc.curve_left, pc.neg_left, pc.rescale_left, preview, ColAccent);
+    DrawStickPanel(660, 66, 560, preview ? "RIGHT STICK (preview)" : "RIGHT STICK (live)", r, pc.right, pc.sat_right, pc.curve_right, pc.neg_right, pc.rescale_right, preview, ColAccent);
     if (!have_sticks) TextCentered(ScreenW / 2, 380, "no controller connected in this slot", ColWarn);
 
     top = ScrollFollow(top, sel, RowCount, MainRowsVisible);
@@ -928,6 +958,10 @@ void DrawMain(const dz::Config &c, int sel, int psel, bool dirty, const char *st
     DrawRow(Y(RowNegLeft), sel == RowNegLeft, "Negative deadzone (left stick)", v, pc.neg_left, 0, dz::MaxNegative);
     if (pc.neg_right) snprintf(v, sizeof v, "%d%%", pc.neg_right); else snprintf(v, sizeof v, "off");
     DrawRow(Y(RowNegRight), sel == RowNegRight, "Negative deadzone (right stick)", v, pc.neg_right, 0, dz::MaxNegative);
+    if (pc.curve_left == 0)  snprintf(v, sizeof v, "0%% (off)");  else snprintf(v, sizeof v, "%+d%%", pc.curve_left);
+    DrawRow(Y(RowCurveLeft), sel == RowCurveLeft, "Response curve (left stick)", v, pc.curve_left + dz::MaxCurve, 0, 2 * dz::MaxCurve);
+    if (pc.curve_right == 0) snprintf(v, sizeof v, "0%% (off)");  else snprintf(v, sizeof v, "%+d%%", pc.curve_right);
+    DrawRow(Y(RowCurveRight), sel == RowCurveRight, "Response curve (right stick)", v, pc.curve_right + dz::MaxCurve, 0, 2 * dz::MaxCurve);
     DrawRow(Y(RowRescaleLeft), sel == RowRescaleLeft, "Rescale (left stick)", pc.rescale_left ? "on" : "off", -1);
     DrawRow(Y(RowRescaleRight), sel == RowRescaleRight, "Rescale (right stick)", pc.rescale_right ? "on" : "off", -1);
     DrawRow(Y(RowCopyAll), sel == RowCopyAll, "Copy above settings to all controller slots", "(A)", -1);
@@ -999,7 +1033,7 @@ int main(int argc, char **argv) {
                 return false;
             }
         } else {
-            snprintf(status, sizeof status, "Saved. The sysmodule applies it within a second.");
+            snprintf(status, sizeof status, "Saved.");
         }
         return true;
     };
@@ -1173,7 +1207,7 @@ int main(int argc, char **argv) {
                     constexpr u64 RepeatDelayNs = 400000000ULL, RepeatIntervalNs = 60000000ULL;
                     const u64 held = padGetButtons(&pad) & RepeatMask;
                     const u64 tns = armTicksToNs(armGetSystemTick());
-                    const bool slider = (sel == RowLeft || sel == RowRight || sel == RowSatLeft || sel == RowSatRight || sel == RowNegLeft || sel == RowNegRight);
+                    const bool slider = (sel == RowLeft || sel == RowRight || sel == RowSatLeft || sel == RowSatRight || sel == RowNegLeft || sel == RowNegRight || sel == RowCurveLeft || sel == RowCurveRight);
                     if (down & RepeatMask) { rep_next_ns = tns + RepeatDelayNs; rep_sel = sel; }
                     if (!held) {
                         rep_next_ns = 0;
@@ -1208,6 +1242,11 @@ int main(int argc, char **argv) {
                         p += delta;
                         if (p < 0) p = 0;
                         if (p > dz::MaxNegative) p = dz::MaxNegative;
+                    } else if (sel == RowCurveLeft || sel == RowCurveRight) {
+                        int &p = (sel == RowCurveLeft) ? pc.curve_left : pc.curve_right;
+                        p += delta;
+                        if (p < -dz::MaxCurve) p = -dz::MaxCurve;
+                        if (p > dz::MaxCurve) p = dz::MaxCurve;
                     } else if (sel == RowRescaleLeft) {
                         pc.rescale_left = !pc.rescale_left;
                     } else if (sel == RowRescaleRight) {

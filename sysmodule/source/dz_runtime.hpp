@@ -16,7 +16,7 @@ Settings GetSettings();
 
 // True if this controller has any filtering configured.
 inline bool PadFilterActive(const ::dz::PadConfig &p) {
-    return p.left > 0 || p.right > 0 || p.sat_left < ::dz::MaxSaturation || p.sat_right < ::dz::MaxSaturation || p.neg_left > 0 || p.neg_right > 0;
+    return p.left > 0 || p.right > 0 || p.sat_left < ::dz::MaxSaturation || p.sat_right < ::dz::MaxSaturation || p.curve_left != 0 || p.curve_right != 0 || p.neg_left > 0 || p.neg_right > 0;
 }
 
 // True if any controller has a deadzone configured.

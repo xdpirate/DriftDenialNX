@@ -20,6 +20,7 @@ constexpr const char *ConfigTmp   = "sdmc:/config/DriftDenialNX/config.tmp";
 constexpr int MinPercent = 1;   // smallest active deadzone
 constexpr int MaxPercent = 50;  // hard cap: beyond this, replace the stick
 constexpr int MaxSaturation = 100;  // saturation point: 100 = off (default), 0 = any movement is full deflection
+constexpr int MaxCurve = 100;       // response curve: -100..+100, 0 = straight line (off, default)
 constexpr int MaxNegative = 90;     // negative deadzone: 0 = off (default); the smallest output a moved stick produces, in % of travel
 
 // Controllers, in the order of the HID npad array: 0..7 = Player 1..8, 8 = Handheld
@@ -36,6 +37,8 @@ struct PadConfig {
     int sat_right = MaxSaturation;
     int neg_left  = 0;      // negative deadzone (percent of travel); 0 = off
     int neg_right = 0;
+    int curve_left  = 0;    // response curve (-100..+100 percent); 0 = off
+    int curve_right = 0;
     bool rescale_left  = true;   // smooth edge: remap [deadzone..max] -> [0..max] (no "jump" at the edge); per stick
     bool rescale_right = true;
 };
@@ -80,6 +83,10 @@ inline int ClampPercent(int v) {
 
 inline int ClampSaturation(int v) {
     return v < 0 ? 0 : (v > MaxSaturation ? MaxSaturation : v);
+}
+
+inline int ClampCurve(int v) {
+    return v < -MaxCurve ? -MaxCurve : (v > MaxCurve ? MaxCurve : v);
 }
 
 inline int ClampNegative(int v) {
@@ -195,6 +202,8 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
         else if (strcmp(us + 1, "saturation_right") == 0) c.pad[idx].sat_right = ClampSaturation(ParseInt(val));
         else if (strcmp(us + 1, "negative_left") == 0)    c.pad[idx].neg_left  = ClampNegative(ParseInt(val));
         else if (strcmp(us + 1, "negative_right") == 0)   c.pad[idx].neg_right = ClampNegative(ParseInt(val));
+        else if (strcmp(us + 1, "curve_left") == 0)       c.pad[idx].curve_left  = ClampCurve(ParseInt(val));
+        else if (strcmp(us + 1, "curve_right") == 0)      c.pad[idx].curve_right = ClampCurve(ParseInt(val));
         else if (strcmp(us + 1, "rescale") == 0)          c.pad[idx].rescale_left = c.pad[idx].rescale_right = (ParseInt(val) != 0);
         else if (strcmp(us + 1, "rescale_left") == 0)     c.pad[idx].rescale_left  = (ParseInt(val) != 0);
         else if (strcmp(us + 1, "rescale_right") == 0)    c.pad[idx].rescale_right = (ParseInt(val) != 0);
@@ -218,15 +227,17 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
         "; deadzone = percent of full stick travel, 0 = off, max %d\n"
         "; saturation_left/right = percent of travel (after the deadzone) at which that stick reads full, 100 = off\n"
         "; negative_left/right = smallest output (percent of travel) once the stick moves, 0 = off, max %d\n"
+        "; curve_left/right = response curve, -%d..%d (positive = softer around the centre, negative = more sensitive), 0 = off\n"
         "; rescale_left/right = smooth edge (1 = on)\n"
         "; handheld = built-in controls / handheld mode, p1..p8 = controller in player slot 1..8\n"
         "[general]\n"
         "logging=%d\n"
         "[deadzone]\n",
-        MaxPercent, MaxNegative, c.logging ? 1 : 0);
+        MaxPercent, MaxNegative, MaxCurve, MaxCurve, c.logging ? 1 : 0);
     for (int i = 0; i < PadCount; i++) {
         add("%s_left=%d\n%s_right=%d\n%s_saturation_left=%d\n%s_saturation_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right),
             PadKey(i), ClampSaturation(c.pad[i].sat_left), PadKey(i), ClampSaturation(c.pad[i].sat_right));
+        add("%s_curve_left=%d\n%s_curve_right=%d\n", PadKey(i), ClampCurve(c.pad[i].curve_left), PadKey(i), ClampCurve(c.pad[i].curve_right));
         add("%s_negative_left=%d\n%s_negative_right=%d\n%s_rescale_left=%d\n%s_rescale_right=%d\n", PadKey(i), ClampNegative(c.pad[i].neg_left), PadKey(i), ClampNegative(c.pad[i].neg_right),
             PadKey(i), c.pad[i].rescale_left ? 1 : 0, PadKey(i), c.pad[i].rescale_right ? 1 : 0);
     }

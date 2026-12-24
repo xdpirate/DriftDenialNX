@@ -41,8 +41,8 @@ namespace ams::mitm::dzhid {
         void FilterLifo(HidNpadCommonLifo &lifo, const ::dz::PadConfig &p) {
             for (auto &entry : lifo.storage) {
                 /* Per stick: deadzone -> (smooth edge) -> saturation point -> negative deadzone. */
-                ::dz::FilterStick(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, p.left,  p.rescale_left, p.sat_left,  p.neg_left);
-                ::dz::FilterStick(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, p.right, p.rescale_right, p.sat_right, p.neg_right);
+                ::dz::FilterStick(entry.state.analog_stick_l.x, entry.state.analog_stick_l.y, p.left,  p.rescale_left, p.sat_left,  p.curve_left,  p.neg_left);
+                ::dz::FilterStick(entry.state.analog_stick_r.x, entry.state.analog_stick_r.y, p.right, p.rescale_right, p.sat_right, p.curve_right, p.neg_right);
             }
         }
 

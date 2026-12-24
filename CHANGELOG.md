@@ -1,3 +1,14 @@
+# v1.4.0
+### Features
+* **Response curve**: New option (per stick, per controller, -100% to +100%) that changes how the stick feels between the centre and the edge. Positive values make the stick softer around the centre for finer control, negative values make it more sensitive around the centre. 0% (default) leaves the stick as it is, and the centre and the edge are never moved. It is applied after the deadzone, rescale and saturation point, and just before the negative deadzone. The stick previews show a small graph of the curve with a dot for the current stick position.
+
+### UI
+* The confirmation after saving now just says "Saved."
+
+### Behind the scenes
+* The config file gains `<pad>_curve_left` and `<pad>_curve_right` keys
+* The response curve and the negative deadzone are calculated in a single step, so a tiny curved value can never be rounded down to zero before the negative deadzone is applied
+
 # v1.3.0
 ### Features
 * **Negative deadzone**: New option (per stick, per controller, 0-90%) for games that have a deadzone of their own. As soon as the stick moves past your deadzone, its output starts at the negative deadzone value instead of 0, and rises smoothly to full at the saturation point. It is applied last, after the deadzone, rescale and saturation point. Stick previews show a blue ring where the output starts (if the value is above 0%).

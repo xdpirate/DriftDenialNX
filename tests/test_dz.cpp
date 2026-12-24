@@ -93,10 +93,29 @@ int main() {
     { const char *t = "[general]\nrescale=1\nlogging=0\n[deadzone]\np1_left=4\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d); assert(d.theme == dz::ThemeDark && d.pad[0].left == 4); }
 
     // A file cut off at the sysmodule's 4 KB read still yields every filter setting (worst case: all keys set).
-    { dz::Config c; for (int i = 0; i < dz::PadCount; i++) { c.pad[i].left = 33; c.pad[i].right = 44; c.pad[i].sat_left = 11; c.pad[i].sat_right = 22; c.pad[i].neg_left = 55; c.pad[i].neg_right = 66; c.pad[i].rescale_left = (i % 2 == 0); c.pad[i].rescale_right = (i % 3 == 0); } c.theme = dz::ThemeCustom;
+    { dz::Config c; for (int i = 0; i < dz::PadCount; i++) { c.pad[i].left = 33; c.pad[i].right = 44; c.pad[i].sat_left = 11; c.pad[i].sat_right = 22; c.pad[i].neg_left = 55; c.pad[i].neg_right = 66; c.pad[i].curve_left = -77; c.pad[i].curve_right = 88; c.pad[i].rescale_left = (i % 2 == 0); c.pad[i].rescale_right = (i % 3 == 0); } c.theme = dz::ThemeCustom;
       char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
       dz::Config d; dz::ParseConfig(buf, n < 4095 ? n : 4095, d);
-      for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].left == 33 && d.pad[i].right == 44 && d.pad[i].sat_left == 11 && d.pad[i].sat_right == 22 && d.pad[i].neg_left == 55 && d.pad[i].neg_right == 66 && d.pad[i].rescale_left == (i % 2 == 0) && d.pad[i].rescale_right == (i % 3 == 0)); }
+      for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].left == 33 && d.pad[i].right == 44 && d.pad[i].sat_left == 11 && d.pad[i].sat_right == 22 && d.pad[i].neg_left == 55 && d.pad[i].neg_right == 66 && d.pad[i].curve_left == -77 && d.pad[i].curve_right == 88 && d.pad[i].rescale_left == (i % 2 == 0) && d.pad[i].rescale_right == (i % 3 == 0)); }
+
+    // Response curve.
+    { int32_t x = 600, y = -800; dz::ApplyCurve(x, y, 0); assert(x == 600 && y == -800); }                         // off
+    { int32_t x = 0, y = 0; dz::ApplyCurve(x, y, 80); assert(x == 0 && y == 0); dz::ApplyCurve(x, y, -80); assert(x == 0 && y == 0); }
+    { int32_t x = 32767, y = 0; dz::ApplyCurve(x, y, 100); assert(x == 32767); x = 32767; dz::ApplyCurve(x, y, -100); assert(x == 32767); }  // full stays full
+    { int32_t x = 16384, y = 0; dz::ApplyCurve(x, y, 100); assert(std::abs(x - 4096) <= 3); }                     // half push -> 0.5^3 = 12.5 %
+    { int32_t x = 16384, y = 0; dz::ApplyCurve(x, y, -100); assert(std::abs(x - 26008) <= 5); }                   // half push -> 0.5^(1/3) = 79.4 %
+    { int32_t x = 16384, y = 0; dz::ApplyCurve(x, y, 25); assert(std::abs(x - 11585) <= 4); }                     // gamma 1.5: 0.5^1.5 = 35.4 %
+    { assert(std::fabs(dz::CurveGamma(50) * dz::CurveGamma(-50) - 1.0f) < 1e-5f); }                               // +x and -x are opposites
+    { int32_t x = 15000, y = -20000; dz::ApplyCurve(x, y, 60); assert(x > 0 && y < 0 && std::abs(x * 4 + y * 3) <= 8); }   // direction kept
+    { int32_t x = 20000, y = 20000; dz::ApplyCurve(x, y, -100); assert(mag(x, y) <= 32768); }                     // stays in range
+    { for (int c : {-100, -40, 40, 100}) { int prev = -1; for (int v = 0; v <= 32767; v += 37) { int32_t x = v, y = 0; dz::ApplyCurve(x, y, c); assert(x >= prev); prev = x; } } }
+    // Order: the curve works on what is left after deadzone + saturation; the negative deadzone comes after it.
+    { int32_t x = 1100, y = 0; dz::FilterStick(x, y, 3, true, 100, 100, 40); assert(x > static_cast<int32_t>(0.4f * 32767) - 5 && x < static_cast<int32_t>(0.45f * 32767)); }   // curve leaves the start at 40 %
+    { int32_t x = 32767, y = 0; dz::FilterStick(x, y, 10, true, 70, -100, 40); assert(x == 32767); }
+    { int32_t x = 600, y = 500; dz::FilterStick(x, y, 3, true, 100, 100, 40); assert(x == 0 && y == 0); }
+    { assert(dz::ClampCurve(-250) == -100 && dz::ClampCurve(250) == 100 && dz::ClampCurve(-7) == -7); }
+    { const char *t = "[deadzone]\np1_curve_left=-45\np1_curve_right=+30\np2_curve_left=500\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d);
+      assert(d.pad[0].curve_left == -45 && d.pad[0].curve_right == 30 && d.pad[1].curve_left == 100 && d.pad[1].curve_right == 0 && d.pad[2].curve_left == 0); }
 
     // Negative deadzone.
     { int32_t x = 600, y = -800; dz::ApplyNegativeDeadzone(x, y, 0); assert(x == 600 && y == -800); }            // off
@@ -109,10 +128,10 @@ int main() {
     { int32_t x = 32767, y = 32767; dz::ApplyNegativeDeadzone(x, y, 30); assert(mag(x, y) <= 32768); }          // corners stay in range
     { int prev = -1; for (int v = 0; v <= 32767; v += 41) { int32_t x = v, y = 0; dz::ApplyNegativeDeadzone(x, y, 25); assert(x >= prev); prev = x; } }
     // Order: the deadzone still swallows drift first; the negative deadzone only lifts what survives it.
-    { int32_t x = 600, y = 500; dz::FilterStick(x, y, 3, true, 100, 40); assert(x == 0 && y == 0); }
-    { int32_t x = 1100, y = 0; dz::FilterStick(x, y, 3, true, 100, 40); assert(x > static_cast<int32_t>(0.4f * 32767) - 5); }     // just past the deadzone -> ~40 %
-    { int32_t x = 32767, y = 0; dz::FilterStick(x, y, 10, true, 70, 40); assert(x == 32767); }                      // saturation still reaches full
-    { int32_t x = static_cast<int32_t>(32767 * 0.7 * 0.9 + 32767 * 0.1), y = 0; dz::FilterStick(x, y, 10, true, 70, 40); assert(x >= 32767 - 4); }
+    { int32_t x = 600, y = 500; dz::FilterStick(x, y, 3, true, 100, 0, 40); assert(x == 0 && y == 0); }
+    { int32_t x = 1100, y = 0; dz::FilterStick(x, y, 3, true, 100, 0, 40); assert(x > static_cast<int32_t>(0.4f * 32767) - 5); }     // just past the deadzone -> ~40 %
+    { int32_t x = 32767, y = 0; dz::FilterStick(x, y, 10, true, 70, 0, 40); assert(x == 32767); }                      // saturation still reaches full
+    { int32_t x = static_cast<int32_t>(32767 * 0.7 * 0.9 + 32767 * 0.1), y = 0; dz::FilterStick(x, y, 10, true, 70, 0, 40); assert(x >= 32767 - 4); }
     { dz::Config d; for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].neg_left == 0 && d.pad[i].neg_right == 0 && d.pad[i].rescale_left && d.pad[i].rescale_right); }
     { const char *t = "[general]\nrescale=0\n[deadzone]\np1_rescale=1\np3_negative_left=95\np3_negative_right=-3\n"; dz::Config d; dz::ParseConfig(t, strlen(t), d);
       assert(d.pad[0].rescale_left && d.pad[0].rescale_right && !d.pad[1].rescale_left && !d.pad[dz::PadHandheld].rescale_right && d.pad[2].neg_left == 90 && d.pad[2].neg_right == 0); }   // v1.2.0 global / v1.2.1 per-pad rescale migrate
