@@ -1,0 +1,90 @@
+name: Bug Report
+description: Report a bug or unexpected behaviour in DriftDenialNX.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: driftdenialnx_version
+    attributes:
+      label: DriftDenialNX version
+      placeholder: e.g. 1.3.0
+    validations:
+      required: true
+
+  - type: input
+    id: atmosphere_version
+    attributes:
+      label: Atmosphere version
+      placeholder: e.g. 1.12.0
+    validations:
+      required: true
+
+  - type: input
+    id: firmware_version
+    attributes:
+      label: Firmware version
+      placeholder: e.g. 23.0.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: controller
+    attributes:
+      label: Controller
+      options:
+        - Built-in Lite controls or attached Joy-Cons
+        - Joy-Cons or Pro Controller over Bluetooth
+        - Other, or 3rd party controller
+    validations:
+      required: true
+
+  - type: input
+    id: other_controller
+    attributes:
+      label: Specify your other/3rd party controller if applicable
+      placeholder: Controller name and model
+    validations:
+      required: false
+
+  - type: textarea
+    id: issue_description
+    attributes:
+      label: Describe the issue
+      placeholder: Describe what happened and what you expected to happen.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction_steps
+    attributes:
+      label: Steps to reproduce
+      description: Detail exactly what you did to trigger the bug/issue, so we can reproduce it.
+      placeholder: |
+        1. Open...
+        2. Select...
+        3. Observe...
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: log_files
+    attributes:
+      label: Logs
+      description: >-
+        Turn on logging in the app options, then reboot and collect the .txt
+        files generated in `sdmc:/config/DriftDenialNX`.
+        You can attach files by dragging and dropping them into this field,
+        or paste their contents directly.
+      placeholder: Paste log contents here, or drag and drop your .txt files.
+      render: text
+    validations:
+      required: false
+
+  - type: textarea
+    id: additional_information
+    attributes:
+      label: Additional comments and information
+      placeholder: Anything else that might help diagnose the issue.
+    validations:
+      required: false
