@@ -13,6 +13,8 @@ namespace dz {
 constexpr const char *ConfigDir   = "sdmc:/config/DriftDenialNX";
 constexpr const char *ConfigPath  = "sdmc:/config/DriftDenialNX/config.ini";
 constexpr const char *ConfigTmp   = "sdmc:/config/DriftDenialNX/config.tmp";
+// Per-game profiles: one file per game, named after its 16 digit title id (see dz_profile.hpp).
+constexpr const char *GamesDir    = "sdmc:/config/DriftDenialNX/games";
 // While the config app is open it rewrites this file ~4x/second. As long as its
 // content keeps changing, the sysmodule hands out UNFILTERED input so the app
 // can display the true raw stick position (the app itself is also MITM'd).
@@ -215,6 +217,27 @@ inline const char *PadKey(int idx) {
     return keys[idx < 0 ? 0 : (idx >= PadCount ? PadCount - 1 : idx)];
 }
 
+// The per-controller keys (every filter setting of all 9 slots), shared by config.ini and game profiles.
+// Returns the number of bytes written (excluding the terminator); cap == 0 writes nothing.
+inline size_t FormatPadKeys(char *buf, size_t cap, const Config &c) {
+    size_t n = 0;
+    if (cap == 0) return 0;
+    buf[0] = '\0';
+    auto add = [&](const char *fmt, auto... args) {
+        if (n + 1 >= cap) return;
+        const int w = snprintf(buf + n, cap - n, fmt, args...);
+        if (w > 0) n += (static_cast<size_t>(w) >= cap - n) ? cap - n - 1 : static_cast<size_t>(w);
+    };
+    for (int i = 0; i < PadCount; i++) {
+        add("%s_left=%d\n%s_right=%d\n%s_saturation_left=%d\n%s_saturation_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right),
+            PadKey(i), ClampSaturation(c.pad[i].sat_left), PadKey(i), ClampSaturation(c.pad[i].sat_right));
+        add("%s_curve_left=%d\n%s_curve_right=%d\n", PadKey(i), ClampCurve(c.pad[i].curve_left), PadKey(i), ClampCurve(c.pad[i].curve_right));
+        add("%s_negative_left=%d\n%s_negative_right=%d\n%s_rescale_left=%d\n%s_rescale_right=%d\n", PadKey(i), ClampNegative(c.pad[i].neg_left), PadKey(i), ClampNegative(c.pad[i].neg_right),
+            PadKey(i), c.pad[i].rescale_left ? 1 : 0, PadKey(i), c.pad[i].rescale_right ? 1 : 0);
+    }
+    return n;
+}
+
 // Returns the number of bytes written (excluding the terminator).
 inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
     size_t n = 0;
@@ -234,13 +257,7 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
         "logging=%d\n"
         "[deadzone]\n",
         MaxPercent, MaxNegative, MaxCurve, MaxCurve, c.logging ? 1 : 0);
-    for (int i = 0; i < PadCount; i++) {
-        add("%s_left=%d\n%s_right=%d\n%s_saturation_left=%d\n%s_saturation_right=%d\n", PadKey(i), ClampPercent(c.pad[i].left), PadKey(i), ClampPercent(c.pad[i].right),
-            PadKey(i), ClampSaturation(c.pad[i].sat_left), PadKey(i), ClampSaturation(c.pad[i].sat_right));
-        add("%s_curve_left=%d\n%s_curve_right=%d\n", PadKey(i), ClampCurve(c.pad[i].curve_left), PadKey(i), ClampCurve(c.pad[i].curve_right));
-        add("%s_negative_left=%d\n%s_negative_right=%d\n%s_rescale_left=%d\n%s_rescale_right=%d\n", PadKey(i), ClampNegative(c.pad[i].neg_left), PadKey(i), ClampNegative(c.pad[i].neg_right),
-            PadKey(i), c.pad[i].rescale_left ? 1 : 0, PadKey(i), c.pad[i].rescale_right ? 1 : 0);
-    }
+    n += FormatPadKeys(buf + n, n < cap ? cap - n : 0, c);
     // Keep this section last (see the note above ThemeMode).
     add("[theme]\n; theme = dark | light | custom;  color_* = html colors (rrggbb), used by the custom theme\ntheme=%s\n", ThemeName(c.theme));
     for (int k = 0; k < ThemeColorCount; k++) add("color_%s=%06x\n", ThemeColorKey[k], static_cast<unsigned>(c.custom[k] & 0xFFFFFF));

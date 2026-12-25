@@ -12,7 +12,17 @@ struct Settings {
 };
 
 void StartConfigThread();
-Settings GetSettings();
+// `profile` is a slot returned by AcquireProfile(), or -1. A game with a profile file gets that profile's
+// settings INSTEAD of the ones in config.ini (no inheritance); every other session gets config.ini's.
+Settings GetSettings(int profile = -1);
+
+// A client session registers its program (title) id here, so the config thread keeps that game's profile
+// (sdmc:/config/DriftDenialNX/games/<id>.ini) loaded and up to date. Returns a slot for GetSettings(), or -1
+// if there is no free slot (the session then simply uses config.ini). Until the profile has been read
+// (at most one poll interval after the session starts) and whenever the file does not exist, the global
+// settings are used. ReleaseProfile() must be called once per successful AcquireProfile().
+int  AcquireProfile(uint64_t program_id);
+void ReleaseProfile(int slot);
 
 // True if this controller has any filtering configured.
 inline bool PadFilterActive(const ::dz::PadConfig &p) {

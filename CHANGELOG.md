@@ -1,13 +1,21 @@
 # v1.4.0
 ### Features
-* **Response curve**: New option (per stick, per controller, -100% to +100%) that changes how the stick feels between the centre and the edge. Positive values make the stick softer around the centre for finer control, negative values make it more sensitive around the centre. 0% (default) leaves the stick as it is, and the centre and the edge are never moved. It is applied after the deadzone, rescale and saturation point, and just before the negative deadzone. The stick previews show a small graph of the curve with a dot for the current stick position.
+* **Per-game profiles**: New "Game profile" option at the top of the main page. Use it to switch between global settings, and game-specific settings.
+* Game titles are shown with their original characters (accents, Japanese, Chinese, Korean and so on) using the console's system fonts.
+* **Response curve**: New option that changes how the stick feels between the centre and the edge. Positive values make the stick softer around the centre for finer control, negative values make it more sensitive around the centre. It is applied after the deadzone, rescale and saturation point, and just before the negative deadzone. The stick previews show a small graph of the curve with a dot for the current stick position.
+* New options on the options page: **Delete all per-game profiles**, **Delete installed titles cache**, and **Delete all settings** 
 
 ### UI
+* The auto-calibration wizard now warns you when the measured drift is higher than half the stick's range
 * The confirmation after saving now just says "Saved."
+* All lists now repeat upon holding Up/Down
+* Some text and button hints were adjusted
 
 ### Behind the scenes
 * The config file gains `<pad>_curve_left` and `<pad>_curve_right` keys
+* Game icons and titles are read from the console (`ns`), the icons are decoded by a small built-in JPEG decoder, and non-ASCII titles are drawn by a small built-in TrueType renderer that uses the console's shared system fonts
 * The response curve and the negative deadzone are calculated in a single step, so a tiny curved value can never be rounded down to zero before the negative deadzone is applied
+* The app now caches installed titles and their icons to `smdc:/config/DriftDenialNX/cache`
 
 # v1.3.0
 ### Features

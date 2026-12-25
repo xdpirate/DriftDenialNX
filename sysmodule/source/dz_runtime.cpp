@@ -1,5 +1,6 @@
 #include "dz_runtime.hpp"
 #include "dz_config.hpp"
+#include "dz_profile.hpp"
 #include <cstdarg>
 
 namespace ams::dzrt {
@@ -18,6 +19,17 @@ struct AtomicPad {
     std::atomic<bool> rescale_left{true}, rescale_right{true};
 };
 AtomicPad g_pad[::dz::PadCount];
+
+// Game profiles: one slot per distinct game that currently has a session (a handful at most).
+constexpr int MaxProfileSlots = 8;
+struct ProfileSlot {
+    std::atomic<u64>  id{0};         // program id of the game, 0 = free
+    std::atomic<int>  refs{0};       // sessions using this slot
+    std::atomic<bool> loaded{false}; // a profile file exists and has been read
+    AtomicPad pad[::dz::PadCount];
+};
+ProfileSlot g_profile[MaxProfileSlots];
+os::SdkMutex g_profile_mutex;   // protects slot (re)assignment only; reads of the settings are lock free
 std::atomic<bool> g_logging{false};
 std::atomic<s64>  g_preview_last_ns{0};  // time of the last PreviewPing from the config app (0 = never)
 
@@ -74,37 +86,69 @@ s64 ReadSmallFile(const char *path, char *buf, size_t cap) {
     return size;
 }
 
-// Publishes a parsed config; logs when something changed (only if logging is on).
-void Apply(const ::dz::Config &c) {
+// Copies the per-controller settings into one set of live atomics. Returns true if anything changed.
+bool StorePads(AtomicPad *dst, const ::dz::Config &c) {
     bool changed = false;
     for (int i = 0; i < ::dz::PadCount; i++) {
         const ::dz::PadConfig &p = c.pad[i];
-        const AtomicPad &a = g_pad[i];
+        AtomicPad &a = dst[i];
         if (p.left != a.left.load() || p.right != a.right.load() || p.sat_left != a.sat_left.load() || p.sat_right != a.sat_right.load() ||
-            p.curve_left != a.curve_left.load() || p.curve_right != a.curve_right.load() || p.neg_left != a.neg_left.load() || p.neg_right != a.neg_right.load() || p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load()) changed = true;
+            p.curve_left != a.curve_left.load() || p.curve_right != a.curve_right.load() || p.neg_left != a.neg_left.load() || p.neg_right != a.neg_right.load() ||
+            p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load()) changed = true;
+        a.left.store(p.left);
+        a.right.store(p.right);
+        a.sat_left.store(p.sat_left);
+        a.sat_right.store(p.sat_right);
+        a.curve_left.store(p.curve_left);
+        a.curve_right.store(p.curve_right);
+        a.neg_left.store(p.neg_left);
+        a.neg_right.store(p.neg_right);
+        a.rescale_left.store(p.rescale_left);
+        a.rescale_right.store(p.rescale_right);
     }
+    return changed;
+}
+
+void LogPads(const char *what, u64 id, const ::dz::Config &c) {
+    char line[480];
+    size_t n = 0;
+    for (int i = 0; i < ::dz::PadCount && n + 40 < sizeof(line); i++) {
+        const ::dz::PadConfig &p = c.pad[i];
+        n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.curve_left, p.curve_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0));
+    }
+    if (id != 0) Log("%s %016llx (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R): %s", what, static_cast<unsigned long long>(id), line);
+    else         Log("%s (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R): %s", what, line);
+}
+
+// Publishes a parsed config; logs when something changed (only if logging is on).
+void Apply(const ::dz::Config &c) {
     g_logging.store(c.logging);
-    if (changed) {
-        char line[480];
-        size_t n = 0;
-        for (int i = 0; i < ::dz::PadCount && n + 40 < sizeof(line); i++) {
-            const ::dz::PadConfig &p = c.pad[i];
-            n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.curve_left, p.curve_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0));
-        }
-        Log("config (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R): %s", line);
+    if (StorePads(g_pad, c)) LogPads("config", 0, c);
+}
+
+// Reads the profile file of one slot (exact program id first, then the id with its low 12 bits cleared, which
+// is the application id of a multi-program title). `buf` is the config thread's scratch buffer.
+void LoadProfile(ProfileSlot &slot, char *buf, size_t cap) {
+    const u64 id = slot.id.load();
+    if (id == 0) return;
+    char path[96];
+    s64 n = -1;
+    u64 used = id;
+    ::dz::ProfilePath(path, sizeof(path), id);
+    n = ReadSmallFile(path, buf, cap);
+    if (n < 0 && (id & 0xFFF) != 0) {
+        used = id & ~static_cast<u64>(0xFFF);
+        ::dz::ProfilePath(path, sizeof(path), used);
+        n = ReadSmallFile(path, buf, cap);
     }
-    for (int i = 0; i < ::dz::PadCount; i++) {
-        g_pad[i].left.store(c.pad[i].left);
-        g_pad[i].right.store(c.pad[i].right);
-        g_pad[i].sat_left.store(c.pad[i].sat_left);
-        g_pad[i].sat_right.store(c.pad[i].sat_right);
-        g_pad[i].curve_left.store(c.pad[i].curve_left);
-        g_pad[i].curve_right.store(c.pad[i].curve_right);
-        g_pad[i].neg_left.store(c.pad[i].neg_left);
-        g_pad[i].neg_right.store(c.pad[i].neg_right);
-        g_pad[i].rescale_left.store(c.pad[i].rescale_left);
-        g_pad[i].rescale_right.store(c.pad[i].rescale_right);
+    if (n < 0) {
+        if (slot.loaded.exchange(false)) Log("profile %016llx removed, using config.ini", static_cast<unsigned long long>(id));
+        return;
     }
+    ::dz::Config c;
+    ::dz::ParseConfig(buf, static_cast<size_t>(n), c);
+    const bool changed = StorePads(slot.pad, c);
+    if (!slot.loaded.exchange(true) || changed) LogPads("profile", used, c);
 }
 
 }  // namespace
@@ -142,6 +186,11 @@ void ConfigThreadFunc(void *) {
                 // No config -> no filtering. Never leave a stale filter active if the file was deleted.
                 ::dz::Config c;
                 Apply(c);
+            }
+
+            // Profiles of the games that have a session right now.
+            for (int i = 0; i < MaxProfileSlots; i++) {
+                if (g_profile[i].id.load() != 0 && g_profile[i].refs.load() > 0) LoadProfile(g_profile[i], buf, sizeof(buf));
             }
         }
 
@@ -276,20 +325,51 @@ void NotifyPreview() {
     g_preview_last_ns.store(NowNs());
 }
 
-Settings GetSettings() {
+int AcquireProfile(uint64_t program_id) {
+    if (program_id == 0) return -1;
+    std::scoped_lock lk(g_profile_mutex);
+    int free_slot = -1;
+    for (int i = 0; i < MaxProfileSlots; i++) {
+        if (g_profile[i].id.load() == program_id && g_profile[i].refs.load() > 0) {
+            g_profile[i].refs.fetch_add(1);
+            return i;
+        }
+        if (free_slot < 0 && g_profile[i].refs.load() == 0) free_slot = i;
+    }
+    if (free_slot < 0) return -1;
+    ProfileSlot &s = g_profile[free_slot];
+    s.loaded.store(false);
+    s.id.store(program_id);
+    s.refs.store(1);
+    return free_slot;
+}
+
+void ReleaseProfile(int slot) {
+    if (slot < 0 || slot >= MaxProfileSlots) return;
+    std::scoped_lock lk(g_profile_mutex);
+    if (g_profile[slot].refs.fetch_sub(1) <= 1) {
+        g_profile[slot].refs.store(0);
+        g_profile[slot].loaded.store(false);
+        g_profile[slot].id.store(0);
+    }
+}
+
+Settings GetSettings(int profile) {
     const s64 last = g_preview_last_ns.load();
     Settings s{};
+    const bool use_profile = profile >= 0 && profile < MaxProfileSlots && g_profile[profile].loaded.load();
+    const AtomicPad *src = use_profile ? g_profile[profile].pad : g_pad;
     for (int i = 0; i < ::dz::PadCount; i++) {
-        s.pad[i].left      = g_pad[i].left.load();
-        s.pad[i].right     = g_pad[i].right.load();
-        s.pad[i].sat_left  = g_pad[i].sat_left.load();
-        s.pad[i].sat_right = g_pad[i].sat_right.load();
-        s.pad[i].curve_left  = g_pad[i].curve_left.load();
-        s.pad[i].curve_right = g_pad[i].curve_right.load();
-        s.pad[i].neg_left  = g_pad[i].neg_left.load();
-        s.pad[i].neg_right = g_pad[i].neg_right.load();
-        s.pad[i].rescale_left  = g_pad[i].rescale_left.load();
-        s.pad[i].rescale_right = g_pad[i].rescale_right.load();
+        s.pad[i].left      = src[i].left.load();
+        s.pad[i].right     = src[i].right.load();
+        s.pad[i].sat_left  = src[i].sat_left.load();
+        s.pad[i].sat_right = src[i].sat_right.load();
+        s.pad[i].curve_left  = src[i].curve_left.load();
+        s.pad[i].curve_right = src[i].curve_right.load();
+        s.pad[i].neg_left  = src[i].neg_left.load();
+        s.pad[i].neg_right = src[i].neg_right.load();
+        s.pad[i].rescale_left  = src[i].rescale_left.load();
+        s.pad[i].rescale_right = src[i].rescale_right.load();
     }
     s.passthrough = last != 0 && (NowNs() - last) < PreviewTimeoutMs * 1000000LL;
     return s;

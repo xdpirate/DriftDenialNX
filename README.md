@@ -2,11 +2,18 @@
 
 **Eliminates Nintendo Switch stick drift through software**
 
-![App screenshot](screenshot0.jpg)
+![App screenshot](screenshots/screenshot0.jpg)
 
 <div style="text-align: center;">
-  <img src="screenshot1.jpg" width="49%" />
-  <img src="screenshot2.jpg" width="49%" />
+  <img src="screenshots/screenshot1.jpg" width="32%" />
+  <img src="screenshots/screenshot2.jpg" width="32%" />
+  <img src="screenshots/screenshot3.jpg" width="32%" /><br />
+  <img src="screenshots/screenshot4.jpg" width="32%" />
+  <img src="screenshots/screenshot5.jpg" width="32%" />
+  <img src="screenshots/screenshot6.jpg" width="32%" /><br />
+  <img src="screenshots/screenshot7.jpg" width="32%" />
+  <img src="screenshots/screenshot8.jpg" width="32%" />
+  <img src="screenshots/screenshot9.jpg" width="32%" /><br />
 </div>
 
 Worn or defective analogue sticks can report small movements even when you are not touching them (commonly known as "drift"), which makes characters walk and cameras spin by themselves without any input. DriftDenialNX adds a configurable deadzone to each stick of each controller, so the small unwanted movements are filtered out before the game receives them. It runs in the background on homebrewed consoles running [Atmosphere](https://github.com/Atmosphere-NX/Atmosphere), works in games and homebrew, and you configure it with a small app.
@@ -20,6 +27,7 @@ Worn or defective analogue sticks can report small movements even when you are n
 * Set a saturation point from 0-100% (how far to push the stick before it registers at its maximum)
 * Set a negative deadzone from 0-90% (for games with their own deadzone: the stick's output starts at this value as soon as it moves)
 * Set a response curve from -100% to +100% (makes the stick softer or more sensitive around the centre, for finer control)
+* Game profiles let you apply separate settings to specific games
 * Two switchable preview views shows exactly where your stick is (live) and what the game will see (preview)
 * Starts by itself when the console boots
 * Changes apply immediately, no reboot needed (except if disabling the sysmodule)
@@ -56,7 +64,7 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 | A | confirm / activate |
 | B | back to main page |
 | X | save |
-| Y | reset settings |
+| Y | reset/delete settings |
 | ZL | open diagnostics page |
 | ZR | open options page |
 | - | toggle stick preview |
@@ -68,6 +76,7 @@ If you have to buy a new one, I urge you to buy a quality 3rd party controller (
 
 This opens by default when the app is started, and when you return from the Diagnostics or Options page by pressing **ZL** or **ZR** again.
 
+* **Game profile**: Use to set settings for all games, or have separate settings per game.
 * **Auto-calibration**: launches an auto-calibration wizard that guides you through the process of measuring your stick drift and travel, in order to suggest values to use. Flip the option between left, right or both sticks, then press **A** to start the calibration.
 * **Deadzone**: the main option to eliminate drift. This sets how much of the stick's inner range should be ignored in order to cancel out drift. Set it to a few percent above your maximum drift for the best effect.
 * **Saturation point**: controls how far a stick has to be pushed before it reaches its maximum value. At 0%, any movement outside the deadzone is full deflection, at 100% it functions like normal. It's configurable per controller/slot. Stick previews show a green ring at the saturation point (if it's below 100%)
@@ -75,6 +84,7 @@ This opens by default when the app is started, and when you return from the Diag
 * **Response curve**: changes how the stick *feels* between the centre and the edge, without moving either end: the centre is still the centre, and a fully pushed stick still reads full. At `0%` the stick behaves normally (a straight line: push it halfway and the game sees halfway). A **positive** value makes the stick *softer* around the centre: small pushes give even smaller movements, so it is easier to make fine adjustments (aiming, slow walking), and the output catches up towards the edge. For example, a half push might give about a third of full speed. A **negative** value does the opposite and makes the stick *more sensitive* around the centre: small pushes already give a good amount of movement, which is handy for a stiff stick or a game that feels sluggish. The further from 0%, the stronger the effect. Stick previews show a small graph of the curve (push on the bottom, output on the left), with a dot where your stick is right now. The dotted line is the unchanged straight line. The curve is applied after the deadzone, rescale and saturation point, and just before the negative deadzone.
 * **Rescale**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off. This is set per stick, per controller.
 * **Copy above settings to all controller slots**: handy if you use several controllers with the same problem.
+* **Delete this/these profile(s)**: shown when editing a game-specific profile. Deletes the profile(s) of the selected game(s) and falls back to the global profile.
 
 Player slots follow the order in which the console assigned the controllers. If you swap which controller is Player 1, the settings stay with the slot, not the controller.
 
@@ -88,11 +98,13 @@ This page shows diagnostic information used for troubleshooting. Press **B** or 
 * **Activate debug logging**: off by default. When on, the module and the app write log files to `sdmc:/config/DriftDenialNX`, to help with troubleshooting. Leave this off normally, because it writes to the SD card.
 * **Theme**: dark mode, light mode, and custom theme. Pressing **A** on the `Custom` option will open up a dialogue box where you can define custom colours. You can also define them in `smdc:/config/DriftDenialNX/config.ini`.
 * **Reboot console**: does what it says on the tin. Will prompt you if you have unsaved changes and offer to save.
-* **About DriftDenialNX**: shows information about the app, a URL to this repository and a QR code for it.
+* **Delete all per-game profiles**: deletes every game-specific profile. Your global settings are kept.
+* **Delete all settings**: deletes all game profiles, and resets the app to its defaults.
+* **About DriftDenialNX**: shows information about the app.
 
 The sysmodule cannot be stopped while the console is running: Atmosphere's service manager would crash the console the next time anything uses controller input. To turn it off, disable **Start at boot**, then reboot.
 
-The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is automatically generated by the app.
+The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is automatically generated by the app. Game profiles live in `sdmc:/config/DriftDenialNX/games`.
 
 ## Troubleshooting
 

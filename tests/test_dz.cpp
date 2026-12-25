@@ -8,6 +8,7 @@
 #include "dz_config.hpp"
 #include "dz_filter.hpp"
 #include "dz_calibrate.hpp"
+#include "dz_profile.hpp"
 
 static int mag(int32_t x, int32_t y) { return (int)std::lround(std::sqrt((double)x * x + (double)y * y)); }
 
@@ -165,6 +166,8 @@ int main() {
 
     // Calibration suggestions.
     { bool cl = true;
+      assert(!dz::DriftExceedsHalf(0.5f) && dz::DriftExceedsHalf(0.51f));
+      assert(dz::SuggestDeadzone(0.6f, &cl) == 50 && cl);             // drift above half the range: capped at 50
       assert(dz::SuggestDeadzone(0.0f, &cl) == 0 && !cl);              // no drift: no deadzone
       assert(dz::SuggestDeadzone(0.0004f) == 0);                      // 0.04 %: still counts as none
       assert(dz::SuggestDeadzone(0.001f) == 3);                       // 0.1 % .. 2 %: flat 3
@@ -199,6 +202,43 @@ int main() {
       for (int deg = 0; deg < 360; deg++) { const double a = deg * 3.14159265358979 / 180.0;
           int k = dz::CalSector((int32_t)(30000 * std::cos(a)), (int32_t)(30000 * std::sin(a))); assert(k >= 0 && k < dz::CalSectors); seen[k]++; }
       for (int k = 0; k < dz::CalSectors; k++) assert(seen[k] > 15); }   // a full circle reaches every sector
+
+    // ---- Per-game profiles ----
+    { char p[128]; dz::ProfilePath(p, sizeof p, 0x0100ABCD12345000ULL); assert(strcmp(p, "sdmc:/config/DriftDenialNX/games/0100abcd12345000.ini") == 0); }
+    { uint64_t id = 0; assert(dz::ParseProfileFileName("0100ABCD12345000.ini", id) && id == 0x0100ABCD12345000ULL);
+      assert(dz::ParseProfileFileName("0100abcd12345000.ini", id) && id == 0x0100ABCD12345000ULL);
+      assert(!dz::ParseProfileFileName("0100abcd12345000.tmp", id) && !dz::ParseProfileFileName("0100abcd1234500.ini", id) &&
+             !dz::ParseProfileFileName("0100abcd1234500g.ini", id) && !dz::ParseProfileFileName("config.ini", id) && !dz::ParseProfileFileName("", id)); }
+    { char o[64]; int q;
+      q = dz::AsciiName("Pok\xC3\xA9mon\xE2\x84\xA2 Violet", o, sizeof o); assert(strcmp(o, "Pokemon Violet") == 0 && q == 0);
+      q = dz::AsciiName("  Zelda:   Tears\xE2\x80\x99 of  the \xE2\x80\x9CKingdom\xE2\x80\x9D  ", o, sizeof o); assert(strcmp(o, "Zelda: Tears' of the \"Kingdom\"") == 0);
+      q = dz::AsciiName("\xE3\x82\xBC\xE3\x83\xAB\xE3\x83\x80", o, sizeof o); assert(strcmp(o, "???") == 0 && q == 3);
+      q = dz::AsciiName("A=B\r\n", o, sizeof o); assert(strcmp(o, "A-B") == 0);
+      q = dz::AsciiName("", o, sizeof o); assert(strcmp(o, "Unknown game") == 0);
+      q = dz::AsciiName("\xE2\x84\xA2", o, sizeof o); assert(strcmp(o, "Unknown game") == 0);
+      q = dz::AsciiName("Br\xC3\xBCtal Legend \xC3\x9F \xC3\x86", o, sizeof o); assert(strcmp(o, "Brutal Legend ss AE") == 0);
+      q = dz::AsciiName("bad \xC3 end \x80", o, sizeof o); assert(strcmp(o, "bad ? end ?") == 0 && q == 2);
+      q = dz::CleanName("Pok\xC3\xA9mon\xE2\x84\xA2 \xE3\x82\xBC\xE3\x83\xAB\xE3\x83\x80 \xF0\x9F\x8E\xAE", o, sizeof o); assert(strcmp(o, "Pok\xC3\xA9mon \xE3\x82\xBC\xE3\x83\xAB\xE3\x83\x80 \xF0\x9F\x8E\xAE") == 0 && q == 0);
+      q = dz::CleanName("a\xEE\x80\x80""b bad \xC3", o, sizeof o); assert(strcmp(o, "a?b bad ?") == 0);      // private use / broken UTF-8
+      { char t4[5]; dz::CleanName("ab\xE3\x82\xBC", t4, sizeof t4); assert(strcmp(t4, "ab") == 0); }          // never cut a character in half
+      assert(dz::CompareTitles("\xC3\x89" "clair", 2, "Zelda", 1) < 0);                                      // accented sorts as plain
+      assert(dz::CompareTitles("\xE3\x82\xBC", 1, "Zelda", 2) > 0);                                         // other scripts after Latin
+      char small[8]; dz::AsciiName("A very long game title", small, sizeof small); assert(strcmp(small, "A very") == 0); (void)q; }
+    { dz::Config c; c.pad[0].left = 7; c.pad[0].curve_right = -33; c.pad[dz::PadHandheld].neg_left = 12; c.pad[3].rescale_right = false; c.theme = dz::ThemeLight; c.logging = true;
+      char buf[dz::ProfileFileMax]; const size_t n = dz::FormatProfile(buf, sizeof buf, c, "Pok\xC3\xA9mon");
+      assert(n == strlen(buf) && n < dz::ProfileFileMax);
+      assert(strstr(buf, "name=Pok\xC3\xA9mon\n") != nullptr && strstr(buf, "[theme]") == nullptr && strstr(buf, "logging") == nullptr && strstr(buf, "theme=") == nullptr);
+      dz::Config d; dz::ParseConfig(buf, n, d); assert(dz::SamePads(c, d) && d.theme == dz::ThemeDark && !d.logging);   // pads round trip, nothing else leaks
+      char name[dz::ProfileNameMax]; dz::ParseProfileName(buf, n, name, sizeof name); assert(strcmp(name, "Pok\xC3\xA9mon") == 0);
+      const char *t = "[profile]\r\n name = x\r\nname=  Tidy  Name \r\n"; dz::ParseProfileName(t, strlen(t), name, sizeof name); assert(strcmp(name, "Tidy Name") == 0);
+      const char *u = "[deadzone]\np1_left=3\n"; dz::ParseProfileName(u, strlen(u), name, sizeof name); assert(name[0] == '\0');
+      // The worst case profile (every value set) fits the 4 KB buffer the sysmodule reads with.
+      dz::Config w; for (int i = 0; i < dz::PadCount; i++) { w.pad[i].left = 50; w.pad[i].right = 50; w.pad[i].sat_left = 11; w.pad[i].sat_right = 22; w.pad[i].neg_left = 90; w.pad[i].neg_right = 90; w.pad[i].curve_left = -100; w.pad[i].curve_right = -100; }
+      char big[dz::ProfileFileMax]; const size_t bn = dz::FormatProfile(big, sizeof big, w, "A name that is quite long but still fits in the field, sixty-three chars!!");
+      assert(bn < 2800); dz::Config e; dz::ParseConfig(big, bn, e); assert(dz::SamePads(w, e)); }
+    { dz::Config a, b; assert(dz::SamePads(a, b)); b.pad[5].sat_right = 90; assert(!dz::SamePads(a, b)); b = a; b.logging = true; b.theme = dz::ThemeLight; assert(dz::SamePads(a, b));
+      b.pad[2].rescale_left = false; assert(!dz::SamePads(a, b)); }
+    { assert(dz::CompareTitles("abc", 1, "ABD", 2) < 0 && dz::CompareTitles("Zed", 1, "alpha", 2) > 0 && dz::CompareTitles("same", 5, "SAME", 9) < 0 && dz::CompareTitles("x", 3, "x", 3) == 0 && dz::CompareTitles("ab", 1, "abc", 2) < 0); }
 
     puts("all tests passed");
     return 0;

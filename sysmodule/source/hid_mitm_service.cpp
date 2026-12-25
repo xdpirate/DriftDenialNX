@@ -66,6 +66,7 @@ namespace ams::mitm::dzhid {
                 os::ThreadType m_thread{};
                 HidNpadSharedMemoryEntry m_scratch{};  /* staging area, used only by the update thread */
                 int            m_slot = -1;
+                int            m_profile = -1;      /* game profile slot (dzrt::AcquireProfile), -1 = none */
                 bool           m_have_real_shmem = false;
                 bool           m_have_fake_shmem = false;
                 bool           m_filtering       = false;
@@ -85,7 +86,7 @@ namespace ams::mitm::dzhid {
                     bool last_active = false;
                     bool first = true;
                     while (!m_stop.load()) {
-                        const dzrt::Settings s = dzrt::GetSettings();
+                        const dzrt::Settings s = dzrt::GetSettings(m_profile);
                         const bool filter_active = !s.passthrough && dzrt::AnyFilterConfigured(s);
                         if (first || filter_active != last_active) {
                             dzrt::Log("  slot %d: filter %s (handheld=%d/%d p1=%d/%d passthrough=%d)", m_slot,
@@ -162,7 +163,9 @@ namespace ams::mitm::dzhid {
             public:
                 /* Takes ownership of both the real resource session and the real shmem handle.
                  * Never fails: on any problem we fall back to handing out the real handle. */
-                AppletResource(const Service &real_resource, Handle real_handle) : m_real_resource(real_resource), m_real_handle(real_handle) {
+                AppletResource(const Service &real_resource, Handle real_handle, u64 profile_program_id) : m_real_resource(real_resource), m_real_handle(real_handle) {
+                    /* A game's own profile (if it has one) replaces the global settings for this session. */
+                    m_profile = dzrt::AcquireProfile(profile_program_id);
                     m_filtering = TrySetupFiltering();
                     dzrt::Log("  -> %s", m_filtering ? "filtering active" : "FALLBACK to real shmem");
                 }
@@ -176,6 +179,7 @@ namespace ams::mitm::dzhid {
                     if (m_slot >= 0) {
                         g_slot_used[m_slot].store(false);
                     }
+                    dzrt::ReleaseProfile(m_profile);
                     if (m_have_fake_shmem) {
                         shmemClose(std::addressof(m_fake_shmem));
                     }
@@ -246,7 +250,9 @@ namespace ams::mitm::dzhid {
 
         dzrt::Crumb("C2 real GetSharedMemoryHandle ok");
         const sf::cmif::DomainObjectId target_object_id{serviceGetObjectId(std::addressof(real))};
-        auto obj = sf::CreateSharedObjectEmplaced<IAppletResource, AppletResource>(real, real_handle);
+        /* Homebrew (the config app, whatever title it runs under) always uses the global settings. */
+        const u64 profile_id = m_client_info.override_status.IsHbl() ? 0 : m_client_info.program_id.value;
+        auto obj = sf::CreateSharedObjectEmplaced<IAppletResource, AppletResource>(real, real_handle, profile_id);
         dzrt::Crumb("C6 AppletResource created");
         out.SetValue(std::move(obj), target_object_id);
         dzrt::Crumb("C7 returning to client");

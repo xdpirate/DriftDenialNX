@@ -33,6 +33,10 @@ inline int CalSector(int32_t x, int32_t y) {
 //   up to and including 2 %   -> 3, a flat minimum
 //   above 2 %                 -> the drift rounded to a whole percent, plus CalMarginPercent
 // kept within the range the app allows. `clamped` is set when the drift is too large for the maximum.
+// True when the resting drift is more than half the stick's total range: no deadzone can hide that
+// (the suggestion is capped at MaxPercent) and the stick or controller should be replaced.
+inline bool DriftExceedsHalf(float drift_fraction) { return drift_fraction > 0.5f; }
+
 inline int SuggestDeadzone(float drift_fraction, bool *clamped = nullptr) {
     const float pct = drift_fraction * 100.0f;
     int v;

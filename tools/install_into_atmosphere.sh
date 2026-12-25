@@ -31,7 +31,7 @@ mkdir -p "$DEST/source"
 cp "$AMS"/stratosphere/LogManager/Makefile "$AMS"/stratosphere/LogManager/system_module.mk "$DEST/"
 cp "$ROOT"/sysmodule/DriftDenialNX.json "$DEST/"
 cp "$ROOT"/sysmodule/source/* "$DEST/source/"
-cp "$ROOT"/common/dz_config.hpp "$ROOT"/common/dz_filter.hpp "$DEST/source/"
+cp "$ROOT"/common/dz_config.hpp "$ROOT"/common/dz_filter.hpp "$ROOT"/common/dz_profile.hpp "$DEST/source/"
 
 # Builds libstratosphere first if needed (the module's makefile checks for it).
 make -C "$DEST" -j"$(nproc)"
