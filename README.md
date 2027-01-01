@@ -27,7 +27,10 @@ Worn or defective analogue sticks can report small movements even when you are n
 * Set a saturation point from 0-100% (how far to push the stick before it registers at its maximum)
 * Set a negative deadzone from 0-90% (for games with their own deadzone: the stick's output starts at this value as soon as it moves)
 * Set a response curve from -100% to +100% (makes the stick softer or more sensitive around the centre, for finer control)
+* Axis snap (8-way, 4-way or diagonal-only) per stick
 * Game profiles let you apply separate settings to specific games
+* Export and import all settings as a zip file
+* Touch screen support in the app
 * Two switchable preview views shows exactly where your stick is (live) and what the game will see (preview)
 * Starts by itself when the console boots
 * Changes apply immediately, no reboot needed (except if disabling the sysmodule)
@@ -83,6 +86,7 @@ This opens by default when the app is started, and when you return from the Diag
 * **Negative deadzone**: the opposite of a deadzone, for games that have a deadzone of their own that you can't turn off. Normally a game ignores small stick movements, so a slightly moved stick does nothing. With a negative deadzone, the moment the stick moves (past your own deadzone, so drift is still ignored), the output jumps to this value and then rises smoothly to 100% at full tilt, so the game's own deadzone is skipped. At 0% it is off. Start around 5-15% and raise it until the game reacts immediately. Don't set it so high that tiny movements turn into big ones. Stick previews show a blue ring where the output starts (if it's above 0%). It is applied last, after the deadzone, rescale and saturation point, so it is always safe to combine with them. Keep a deadzone set that is above your drift, or the drift will be lifted too.
 * **Response curve**: changes how the stick *feels* between the centre and the edge, without moving either end: the centre is still the centre, and a fully pushed stick still reads full. At `0%` the stick behaves normally (a straight line: push it halfway and the game sees halfway). A **positive** value makes the stick *softer* around the centre: small pushes give even smaller movements, so it is easier to make fine adjustments (aiming, slow walking), and the output catches up towards the edge. For example, a half push might give about a third of full speed. A **negative** value does the opposite and makes the stick *more sensitive* around the centre: small pushes already give a good amount of movement, which is handy for a stiff stick or a game that feels sluggish. The further from 0%, the stronger the effect. Stick previews show a small graph of the curve (push on the bottom, output on the left), with a dot where your stick is right now. The dotted line is the unchanged straight line. The curve is applied after the deadzone, rescale and saturation point, and just before the negative deadzone.
 * **Rescale**: remaps the remaining stick range so there is no jump when the stick leaves the deadzone. Turn it off for a plain cut-off. This is set per stick, per controller.
+* **Axis snap**: snaps the stick direction to a fixed set of directions while keeping how far it is pushed. `None` is off. `Principal (8-way)` snaps to N, NE, E, SE, S, SW, W and NW, `Cardinal (4-way)` to N, S, W and E, and `Intercardinal (4-way diagonal)` to NE, SE, SW and NW. Useful for menus, 2D games and games that need precise straight or diagonal movement. It is applied last, after everything else. Set per stick, per controller (and per game profile).
 * **Copy above settings to all controller slots**: handy if you use several controllers with the same problem.
 * **Delete this/these profile(s)**: shown when editing a game-specific profile. Deletes the profile(s) of the selected game(s) and falls back to the global profile.
 
@@ -90,14 +94,16 @@ Player slots follow the order in which the console assigned the controllers. If 
 
 ### Diagnostics page (ZL)
 
-This page shows diagnostic information used for troubleshooting. Press **B** or **ZL** to go back to the main page.
+This page shows diagnostic information used for troubleshooting: the raw stick values, the connected controllers and the health of the sysmodule (version, sessions and how many are filtered, SD card and config status, loaded profiles, uptime, logging, memory used), and how much memory the app itself uses (heap and static data). If the app and the sysmodule are from different releases, a warning is shown at the top. Press **B** or **ZL** to go back to the main page.
 
 ### Options page (ZR)
 
 * **Start at boot**: whether the sysmodule should start at boot. Essentially an enable/disable toggle for the whole app. Takes effeect after a reboot.
 * **Activate debug logging**: off by default. When on, the module and the app write log files to `sdmc:/config/DriftDenialNX`, to help with troubleshooting. Leave this off normally, because it writes to the SD card.
-* **Theme**: dark mode, light mode, and custom theme. Pressing **A** on the `Custom` option will open up a dialogue box where you can define custom colours. You can also define them in `smdc:/config/DriftDenialNX/config.ini`.
+* **Theme**: dark mode, light mode, and custom theme. Pressing **A** on the `Custom` option will open up a dialogue box where you can define custom colours. Tap a hex field, or press **ZR** on a colour, to type the value with the on-screen keyboard. You can also define them in `smdc:/config/DriftDenialNX/config.ini`.
 * **Reboot console**: does what it says on the tin. Will prompt you if you have unsaved changes and offer to save.
+* **Export settings**: saves `config.ini` and all game profiles to `sdmc:/config/DriftDenialNX/ddnx-export-YYYYMMDDHHMMSS.zip`. Unsaved changes are not included, press **X** first.
+* **Import settings**: lists the `.zip` files in `sdmc:/config/DriftDenialNX`. Pick one with **A**. Files that are not valid exports (no `config.ini`, damaged) are rejected without changing anything. A valid file asks for confirmation: **overwrite** (**A**) replaces `config.ini` and all per-game profiles, **merge** (**Y**) replaces `config.ini` and the profiles in the zip but keeps your other existing profiles (only offered if there are any). Neither can be undone.
 * **Delete all per-game profiles**: deletes every game-specific profile. Your global settings are kept.
 * **Delete all settings**: deletes all game profiles, and resets the app to its defaults.
 * **About DriftDenialNX**: shows information about the app.
@@ -121,6 +127,7 @@ The configuration file lives at `sdmc:/config/DriftDenialNX/config.ini` and is a
 ## Known limitations
 
 * Not applied in the Home menu or overlays (only games and homebrew).
+* Homebrew (game ports and other apps started from the Homebrew Menu, in applet mode or through title takeover) is filtered with the **global** settings. Game profiles cannot be used for it: every homebrew program runs inside the same host program, so the sysmodule has no way to tell two of them apart. Homebrew that is installed as its own title (for example as a forwarder) shows up in the game list like any game and can have a profile.
 * Button presses derived from the stick direction (for example a stick used as a D-pad) are not
   recomputed. This does not matter for small deadzones.
 

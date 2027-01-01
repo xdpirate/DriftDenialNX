@@ -1,6 +1,7 @@
 #include "dz_runtime.hpp"
 #include "dz_config.hpp"
 #include "dz_profile.hpp"
+#include "dz_version.hpp"
 #include <cstdarg>
 
 namespace ams::dzrt {
@@ -17,6 +18,7 @@ struct AtomicPad {
     std::atomic<int>  curve_left{0}, curve_right{0};                                   // 0 = response curve off
     std::atomic<int>  neg_left{0}, neg_right{0};                                       // 0 = negative deadzone off
     std::atomic<bool> rescale_left{true}, rescale_right{true};
+    std::atomic<int>  snap_left{0}, snap_right{0};                                     // 0 = axis snap off
 };
 AtomicPad g_pad[::dz::PadCount];
 
@@ -31,9 +33,15 @@ struct ProfileSlot {
 ProfileSlot g_profile[MaxProfileSlots];
 os::SdkMutex g_profile_mutex;   // protects slot (re)assignment only; reads of the settings are lock free
 std::atomic<bool> g_logging{false};
+std::atomic<u32>  g_sessions{0}, g_sessions_filtering{0};
+std::atomic<bool> g_sd_mounted{false}, g_config_ok{false};
+std::atomic<u32>  g_config_reads{0};
+std::atomic<bool> g_reload{true};   // config.ini and the active game profiles must be (re)read: set at start, when a game opens a session, and by the app after it saved
+s64 g_start_ns = 0;
 std::atomic<s64>  g_preview_last_ns{0};  // time of the last PreviewPing from the config app (0 = never)
 
 alignas(os::ThreadStackAlignment) u8 g_thread_stack[0x4000];
+char g_cfg_buf[::dz::ConfigBufMax];   // scratch buffer for config.ini / profile files (config thread; EarlyReadConfig before it starts)
 os::ThreadType g_thread;
 
 constexpr size_t LogCap = 6144;
@@ -45,7 +53,8 @@ os::SdkMutex g_log_mutex;
 
 // Rewrites log.txt from the in-memory buffer (small, so a full rewrite is fine).
 void FlushLog() {
-    static char snapshot[LogCap];
+    static_assert(LogCap <= ::dz::ConfigBufMax, "the log snapshot lives in the config thread's scratch buffer");
+    char *const snapshot = g_cfg_buf;   // only the config thread flushes, and it is not using the buffer at that moment
     size_t len;
     {
         std::scoped_lock lk(g_log_mutex);
@@ -94,7 +103,8 @@ bool StorePads(AtomicPad *dst, const ::dz::Config &c) {
         AtomicPad &a = dst[i];
         if (p.left != a.left.load() || p.right != a.right.load() || p.sat_left != a.sat_left.load() || p.sat_right != a.sat_right.load() ||
             p.curve_left != a.curve_left.load() || p.curve_right != a.curve_right.load() || p.neg_left != a.neg_left.load() || p.neg_right != a.neg_right.load() ||
-            p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load()) changed = true;
+            p.rescale_left != a.rescale_left.load() || p.rescale_right != a.rescale_right.load() ||
+            p.snap_left != a.snap_left.load() || p.snap_right != a.snap_right.load()) changed = true;
         a.left.store(p.left);
         a.right.store(p.right);
         a.sat_left.store(p.sat_left);
@@ -105,19 +115,21 @@ bool StorePads(AtomicPad *dst, const ::dz::Config &c) {
         a.neg_right.store(p.neg_right);
         a.rescale_left.store(p.rescale_left);
         a.rescale_right.store(p.rescale_right);
+        a.snap_left.store(p.snap_left);
+        a.snap_right.store(p.snap_right);
     }
     return changed;
 }
 
 void LogPads(const char *what, u64 id, const ::dz::Config &c) {
-    char line[480];
+    char line[640];
     size_t n = 0;
     for (int i = 0; i < ::dz::PadCount && n + 40 < sizeof(line); i++) {
         const ::dz::PadConfig &p = c.pad[i];
-        n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.curve_left, p.curve_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0));
+        n += static_cast<size_t>(util::SNPrintf(line + n, sizeof(line) - n, "%s=%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d/%d ", ::dz::PadKey(i), p.left, p.right, p.sat_left, p.sat_right, p.curve_left, p.curve_right, p.neg_left, p.neg_right, p.rescale_left ? 1 : 0, p.rescale_right ? 1 : 0, p.snap_left, p.snap_right));
     }
-    if (id != 0) Log("%s %016llx (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R): %s", what, static_cast<unsigned long long>(id), line);
-    else         Log("%s (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R): %s", what, line);
+    if (id != 0) Log("%s %016llx (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R, snap L/R): %s", what, static_cast<unsigned long long>(id), line);
+    else         Log("%s (deadzone L/R, saturation L/R, curve L/R, negative L/R, rescale L/R, snap L/R): %s", what, line);
 }
 
 // Publishes a parsed config; logs when something changed (only if logging is on).
@@ -167,6 +179,7 @@ void ConfigThreadFunc(void *) {
             // The SD card may not be ready right after boot: keep retrying quietly.
             const Result mrc = fs::MountSdCard("sdmc");
             mounted = R_SUCCEEDED(mrc);
+            g_sd_mounted.store(mounted);
             if (!mounted && !logged_mount_fail) {
                 logged_mount_fail = true;
                 Log("MountSdCard failed: module=%d desc=%d (retrying)", mrc.GetModule(), mrc.GetDescription());
@@ -175,22 +188,27 @@ void ConfigThreadFunc(void *) {
 
         if (mounted) {
             if (!logged_mount) { Log("sd card mounted"); logged_mount = true; }
-            char buf[4096];
+            char *const buf = g_cfg_buf;
 
-            const s64 n = ReadSmallFile(::dz::ConfigPath, buf, sizeof(buf));
-            if (n >= 0) {
-                ::dz::Config c;
-                ::dz::ParseConfig(buf, static_cast<size_t>(n), c);
-                Apply(c);
-            } else {
-                // No config -> no filtering. Never leave a stale filter active if the file was deleted.
-                ::dz::Config c;
-                Apply(c);
-            }
+            // The files are only read when something asked for it (see g_reload): not on a timer.
+            if (g_reload.exchange(false)) {
+                const s64 n = ReadSmallFile(::dz::ConfigPath, buf, ::dz::ConfigBufMax);
+                g_config_ok.store(n >= 0);
+                if (n >= 0) {
+                    g_config_reads.fetch_add(1);
+                    ::dz::Config c;
+                    ::dz::ParseConfig(buf, static_cast<size_t>(n), c);
+                    Apply(c);
+                } else {
+                    // No config -> no filtering. Never leave a stale filter active if the file was deleted.
+                    ::dz::Config c;
+                    Apply(c);
+                }
 
-            // Profiles of the games that have a session right now.
-            for (int i = 0; i < MaxProfileSlots; i++) {
-                if (g_profile[i].id.load() != 0 && g_profile[i].refs.load() > 0) LoadProfile(g_profile[i], buf, sizeof(buf));
+                // Profiles of the games that have a session right now.
+                for (int i = 0; i < MaxProfileSlots; i++) {
+                    if (g_profile[i].id.load() != 0 && g_profile[i].refs.load() > 0) LoadProfile(g_profile[i], buf, ::dz::ConfigBufMax);
+                }
             }
         }
 
@@ -313,6 +331,7 @@ void Log(const char *fmt, ...) {
 }
 
 void StartConfigThread() {
+    g_start_ns = os::GetSystemTick().ToTimeSpan().GetNanoSeconds();
     R_ABORT_UNLESS(os::CreateThread(std::addressof(g_thread), ConfigThreadFunc, nullptr,
                                     g_thread_stack, sizeof(g_thread_stack), os::DefaultThreadPriority));
     os::SetThreadNamePointer(std::addressof(g_thread), "dz.config");
@@ -320,6 +339,36 @@ void StartConfigThread() {
 }
 
 static inline s64 NowNs() { return os::GetSystemTick().ToTimeSpan().GetNanoSeconds(); }
+
+void RequestReload() { g_reload.store(true); }
+
+void SessionOpened(bool filtering) {
+    g_sessions.fetch_add(1);
+    g_reload.store(true);   // a game (or program) starts using the controllers: pick up the current settings
+    if (filtering) g_sessions_filtering.fetch_add(1);
+}
+
+void SessionClosed(bool filtering) {
+    g_sessions.fetch_sub(1);
+    if (filtering) g_sessions_filtering.fetch_sub(1);
+}
+
+::dz::SysmoduleInfo GetInfo() {
+    ::dz::SysmoduleInfo i{};
+    i.version = ::dz::VersionPacked;
+    i.sessions = g_sessions.load();
+    i.filtering = g_sessions_filtering.load();
+    i.flags = (g_sd_mounted.load() ? ::dz::InfoSdMounted : 0) | (g_config_ok.load() ? ::dz::InfoConfigOk : 0) | (g_logging.load() ? ::dz::InfoLogging : 0);
+    u32 loaded = 0;
+    for (int s = 0; s < MaxProfileSlots; s++) if (g_profile[s].id.load() != 0 && g_profile[s].refs.load() > 0 && g_profile[s].loaded.load()) loaded++;
+    i.profiles = loaded;
+    i.uptime_s = g_start_ns == 0 ? 0 : static_cast<u32>((NowNs() - g_start_ns) / 1000000000LL);
+    i.config_reads = g_config_reads.load();
+    u64 used = 0, total = 0;
+    if (R_SUCCEEDED(svc::GetInfo(std::addressof(used), svc::InfoType_UsedMemorySize, static_cast<svc::Handle>(svc::PseudoHandle::CurrentProcess), 0))) i.mem_used = static_cast<u32>(used);
+    if (R_SUCCEEDED(svc::GetInfo(std::addressof(total), svc::InfoType_TotalMemorySize, static_cast<svc::Handle>(svc::PseudoHandle::CurrentProcess), 0))) i.mem_total = static_cast<u32>(total);
+    return i;
+}
 
 void NotifyPreview() {
     g_preview_last_ns.store(NowNs());
@@ -370,6 +419,8 @@ Settings GetSettings(int profile) {
         s.pad[i].neg_right = src[i].neg_right.load();
         s.pad[i].rescale_left  = src[i].rescale_left.load();
         s.pad[i].rescale_right = src[i].rescale_right.load();
+        s.pad[i].snap_left  = src[i].snap_left.load();
+        s.pad[i].snap_right = src[i].snap_right.load();
     }
     s.passthrough = last != 0 && (NowNs() - last) < PreviewTimeoutMs * 1000000LL;
     return s;
@@ -389,9 +440,9 @@ void EarlyReadConfig() {
     FsFile f;
     if (R_FAILED(fsFsOpenFile(std::addressof(sd), "/config/DriftDenialNX/config.ini", FsOpenMode_Read, std::addressof(f)))) return;
     ON_SCOPE_EXIT { fsFileClose(std::addressof(f)); };
-    char buf[4096];
+    char *const buf = g_cfg_buf;   // (the config thread is not running yet)
     u64 got = 0;
-    if (R_FAILED(fsFileRead(std::addressof(f), 0, buf, sizeof(buf) - 1, FsReadOption_None, std::addressof(got)))) return;
+    if (R_FAILED(fsFileRead(std::addressof(f), 0, buf, ::dz::ConfigBufMax - 1, FsReadOption_None, std::addressof(got)))) return;
     ::dz::Config c;
     ::dz::ParseConfig(buf, static_cast<size_t>(got), c);
     g_logging.store(c.logging);

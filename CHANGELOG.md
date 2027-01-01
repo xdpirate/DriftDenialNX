@@ -1,3 +1,25 @@
+# v1.5.0
+### Features
+* **Axis snap**: this new feature allows you to confine the stick output to principal, cardinal or intercardinal directions
+* **Import/export settings**: new options. This produces a zip file in `sdmc:/config/DriftDenialNX` that can be kept for safekeeping. It includes all app and controller settings, and all game profiles
+* **Touch support**: most of the UI now supports touch input. Tap elements or button hints to perform that action, or slide values left/right
+
+### UI
+* The game list when picking per-game profiles is now filterable
+* Textual button hints have been replaced with dedicated button glyphs
+* You can now swap beteween the default monospace font and a variable-width system font on the options page
+* The Diagnostics page has been updated with more information
+* A version mismatch warning is now shown on the Diagnostics page when the app and the sysmodule are not from the same release
+* Holding Left/Right (or L/R) on a slider now speeds up the longer it is held
+* In the game list, the red/green profile indicator now sits in front of the checkbox of every row (the text under the icon stays)
+
+### Behind the scenes
+* **Clean-up and memory pass** (no functional changes, no extra SD reads or writes). App: every settings/profile/zip read and write now shares one 8 KB buffer and one id list instead of six separate static buffers and four id arrays (about 60 KB less permanent RAM); the 196 KB icon decode buffer, the 16 KB installed-games list buffer and the 24 KB cache-delete list are only allocated while they are used; the zip file list is sorted in place; the three copies of "write a temp file and rename it" are one function, and the repeated "create the config folders" calls are one function; rectangles are filled row by row with a single clip (the full-screen clear that happens every frame is now plain row fills instead of a per-pixel blend). Sysmodule: the log snapshot reuses the config thread's scratch buffer (6 KB less RAM).
+* **The sysmodule no longer polls the SD card.** Until now it re-read `config.ini` (and the profiles of running games) four times per second, forever. It now reads them only at start-up, when a program opens a controller session (a game starts), and when the app tells it that something was saved, imported or deleted (new `ReloadConfig` command on the `dz:cfg` service). Hand edits to `config.ini` or a profile are picked up the next time a game starts.
+* Config and profile files are now read through an 8 KB buffer (was 4 KB); the sysmodule uses a static buffer for it. Config gains `<pad>_snap_left` and `<pad>_snap_right` keys.
+* New `common/dz_zip.hpp` (zip writer and reader with a small inflate, no external dependencies) with host tests in `tests/test_zip.cpp`
+* New `common/dz_version.hpp` is the single place for the version number. The `dz:cfg` service gets a second command that reports the sysmodule's health.
+
 # v1.4.0
 ### Features
 * **Per-game profiles**: New "Game profile" option at the top of the main page. Use it to switch between global settings, and game-specific settings.

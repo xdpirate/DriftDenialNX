@@ -102,7 +102,7 @@ namespace ams {
         os::SetThreadNamePointer(os::GetCurrentThread(), "dz.main");
         dzrt::Startup("4 Main entered");
 
-        /* Start polling the SD card for settings. */
+        /* Start the config thread (it reads the settings when asked to, it does not poll the files). */
         dzrt::StartConfigThread();
 
         dzrt::Startup("5 config thread started");

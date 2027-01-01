@@ -22,7 +22,7 @@ struct Font {
 };
 
 struct Bitmap {
-    static constexpr int Max = 26;
+    static constexpr int Max = 64;
     int w = 0, h = 0, left = 0, top = 0;   // top: pixels above the baseline
     float advance = 0;
     uint8_t cov[Max * Max];

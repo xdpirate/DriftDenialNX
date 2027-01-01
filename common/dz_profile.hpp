@@ -17,7 +17,7 @@
 namespace dz {
 
 constexpr size_t ProfileNameMax = 160;   // including the terminator
-constexpr size_t ProfileFileMax = 4096; // the sysmodule reads a profile through a buffer this big
+constexpr size_t ProfileFileMax = ConfigBufMax; // the sysmodule reads a profile through a buffer this big
 
 // "<GamesDir>/<id>.ini" (lowercase hex, 16 digits).
 inline void ProfilePath(char *out, size_t cap, uint64_t title_id) {
@@ -174,7 +174,7 @@ inline bool SamePads(const Config &a, const Config &b) {
         const PadConfig &p = a.pad[i], &q = b.pad[i];
         if (p.left != q.left || p.right != q.right || p.sat_left != q.sat_left || p.sat_right != q.sat_right ||
             p.neg_left != q.neg_left || p.neg_right != q.neg_right || p.curve_left != q.curve_left || p.curve_right != q.curve_right ||
-            p.rescale_left != q.rescale_left || p.rescale_right != q.rescale_right) return false;
+            p.rescale_left != q.rescale_left || p.rescale_right != q.rescale_right || p.snap_left != q.snap_left || p.snap_right != q.snap_right) return false;
     }
     return true;
 }

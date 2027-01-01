@@ -121,12 +121,37 @@ inline void ApplyOutputShape(int32_t &x, int32_t &y, int curve, int negative) {
 
 inline void ApplyCurve(int32_t &x, int32_t &y, int percent) { ApplyOutputShape(x, y, percent, 0); }
 
-// The whole per-stick pipeline, in order: deadzone -> (smooth edge) -> saturation point -> response curve -> negative deadzone.
+// Axis snap: after everything else, the stick's direction is snapped to a fixed set of directions while its
+// distance from the centre is kept. Modes: 0 = none, 1 = principal (8 directions: N NE E SE S SW W NW),
+// 2 = cardinal (N E S W), 3 = intercardinal (NE SE SW NW). A centred stick stays centred.
+constexpr int SnapNone = 0, SnapPrincipal = 1, SnapCardinal = 2, SnapIntercardinal = 3, SnapModeCount = 4;
+
+inline void ApplyAxisSnap(int32_t &x, int32_t &y, int mode) {
+    if (mode <= SnapNone || mode >= SnapModeCount) return;
+    const float fx = static_cast<float>(x), fy = static_cast<float>(y);
+    const float mag = std::sqrt(fx * fx + fy * fy);
+    if (mag <= 0.0f) return;
+    // Unit vectors of the eight directions, counter-clockwise from east (index k = k * 45 degrees).
+    static const float dx[8] = {1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f, 0.0f, 0.70710678f};
+    static const float dy[8] = {0.0f, 0.70710678f, 1.0f, 0.70710678f, 0.0f, -0.70710678f, -1.0f, -0.70710678f};
+    const float a = std::atan2(fy, fx);   // -pi..pi
+    constexpr float Pi = 3.14159265358979f;
+    int k;
+    if (mode == SnapPrincipal)        k = static_cast<int>(std::lround(a / (Pi / 4.0f)));
+    else if (mode == SnapCardinal)    k = 2 * static_cast<int>(std::lround(a / (Pi / 2.0f)));
+    else                              k = 2 * static_cast<int>(std::floor(a / (Pi / 2.0f))) + 1;
+    k = ((k % 8) + 8) % 8;
+    x = static_cast<int32_t>(std::lround(dx[k] * mag));
+    y = static_cast<int32_t>(std::lround(dy[k] * mag));
+}
+
+// The whole per-stick pipeline, in order: deadzone -> (smooth edge) -> saturation point -> response curve -> negative deadzone -> axis snap.
 // Shared by the sysmodule and the app's "what games see" preview so they can never disagree.
-inline void FilterStick(int32_t &x, int32_t &y, int deadzone, bool rescale, int saturation, int curve, int negative) {
+inline void FilterStick(int32_t &x, int32_t &y, int deadzone, bool rescale, int saturation, int curve, int negative, int snap = 0) {
     ApplyDeadzone(x, y, deadzone, rescale);
     ApplySaturation(x, y, saturation);
     ApplyOutputShape(x, y, curve, negative);
+    ApplyAxisSnap(x, y, snap);
 }
 
 }  // namespace dz

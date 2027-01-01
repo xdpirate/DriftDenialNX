@@ -43,7 +43,14 @@ struct PadConfig {
     int curve_right = 0;
     bool rescale_left  = true;   // smooth edge: remap [deadzone..max] -> [0..max] (no "jump" at the edge); per stick
     bool rescale_right = true;
+    int snap_left  = 0;     // axis snap: 0 = none, 1 = principal (8-way), 2 = cardinal (4-way), 3 = intercardinal (4-way diagonal)
+    int snap_right = 0;
 };
+
+constexpr int SnapModeMax = 3;
+// Size of the buffers the sysmodule and the app read config.ini / profile files through. The files are about 3.3 KB
+// today; this leaves room to grow.
+constexpr size_t ConfigBufMax = 8192;
 
 // ---- Theme (used by the app only; the sysmodule just parses and ignores it) ----------------------
 // Colors are 0xRRGGBB. The [theme] section is written LAST in the file: the sysmodule only reads the
@@ -70,6 +77,7 @@ struct Config {
     PadConfig pad[PadCount];
     bool logging = false;   // sysmodule writes boot.txt / log.txt (diagnostics only)
     int  theme = ThemeDark; // ThemeMode
+    bool variable_font = false; // app only: false = monospace (default), true = variable-width
     uint32_t custom[ThemeColorCount] = {
         DarkTheme[0], DarkTheme[1], DarkTheme[2], DarkTheme[3], DarkTheme[4],
         DarkTheme[5], DarkTheme[6], DarkTheme[7], DarkTheme[8], DarkTheme[9]};
@@ -89,6 +97,10 @@ inline int ClampSaturation(int v) {
 
 inline int ClampCurve(int v) {
     return v < -MaxCurve ? -MaxCurve : (v > MaxCurve ? MaxCurve : v);
+}
+
+inline int ClampSnap(int v) {
+    return v < 0 ? 0 : (v > SnapModeMax ? SnapModeMax : v);
 }
 
 inline int ClampNegative(int v) {
@@ -179,6 +191,11 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
             else if (strcmp(name, "custom") == 0) c.theme = ThemeCustom;
             continue;
         }
+        else if (strcmp(p, "font") == 0) {
+            while (*val == ' ' || *val == '\t') val++;
+            c.variable_font = (val[0] == 'v' || val[0] == 'V');   // "variable" (anything else: monospace)
+            continue;
+        }
         else if (strncmp(p, "color_", 6) == 0) {
             for (int k = 0; k < ThemeColorCount; k++) {
                 if (strcmp(p + 6, ThemeColorKey[k]) == 0) {
@@ -209,6 +226,8 @@ inline void ParseConfig(const char *text, size_t len, Config &c) {
         else if (strcmp(us + 1, "rescale") == 0)          c.pad[idx].rescale_left = c.pad[idx].rescale_right = (ParseInt(val) != 0);
         else if (strcmp(us + 1, "rescale_left") == 0)     c.pad[idx].rescale_left  = (ParseInt(val) != 0);
         else if (strcmp(us + 1, "rescale_right") == 0)    c.pad[idx].rescale_right = (ParseInt(val) != 0);
+        else if (strcmp(us + 1, "snap_left") == 0)        c.pad[idx].snap_left  = ClampSnap(ParseInt(val));
+        else if (strcmp(us + 1, "snap_right") == 0)       c.pad[idx].snap_right = ClampSnap(ParseInt(val));
     }
 }
 
@@ -234,6 +253,7 @@ inline size_t FormatPadKeys(char *buf, size_t cap, const Config &c) {
         add("%s_curve_left=%d\n%s_curve_right=%d\n", PadKey(i), ClampCurve(c.pad[i].curve_left), PadKey(i), ClampCurve(c.pad[i].curve_right));
         add("%s_negative_left=%d\n%s_negative_right=%d\n%s_rescale_left=%d\n%s_rescale_right=%d\n", PadKey(i), ClampNegative(c.pad[i].neg_left), PadKey(i), ClampNegative(c.pad[i].neg_right),
             PadKey(i), c.pad[i].rescale_left ? 1 : 0, PadKey(i), c.pad[i].rescale_right ? 1 : 0);
+        add("%s_snap_left=%d\n%s_snap_right=%d\n", PadKey(i), ClampSnap(c.pad[i].snap_left), PadKey(i), ClampSnap(c.pad[i].snap_right));
     }
     return n;
 }
@@ -252,6 +272,7 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
         "; negative_left/right = smallest output (percent of travel) once the stick moves, 0 = off, max %d\n"
         "; curve_left/right = response curve, -%d..%d (positive = softer around the centre, negative = more sensitive), 0 = off\n"
         "; rescale_left/right = smooth edge (1 = on)\n"
+        "; snap_left/right = axis snap, 0 = none, 1 = principal (8-way), 2 = cardinal (4-way), 3 = intercardinal (4-way diagonal)\n"
         "; handheld = built-in controls / handheld mode, p1..p8 = controller in player slot 1..8\n"
         "[general]\n"
         "logging=%d\n"
@@ -259,7 +280,7 @@ inline size_t FormatConfig(char *buf, size_t cap, const Config &c) {
         MaxPercent, MaxNegative, MaxCurve, MaxCurve, c.logging ? 1 : 0);
     n += FormatPadKeys(buf + n, n < cap ? cap - n : 0, c);
     // Keep this section last (see the note above ThemeMode).
-    add("[theme]\n; theme = dark | light | custom;  color_* = html colors (rrggbb), used by the custom theme\ntheme=%s\n", ThemeName(c.theme));
+    add("[theme]\n; theme = dark | light | custom;  color_* = html colors (rrggbb), used by the custom theme\ntheme=%s\n; font = monospace | variable\nfont=%s\n", ThemeName(c.theme), c.variable_font ? "variable" : "monospace");
     for (int k = 0; k < ThemeColorCount; k++) add("color_%s=%06x\n", ThemeColorKey[k], static_cast<unsigned>(c.custom[k] & 0xFFFFFF));
     return n;
 }

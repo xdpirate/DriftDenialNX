@@ -60,12 +60,49 @@ int main() {
       char buf[4096]; size_t n = dz::FormatConfig(buf, sizeof buf, c);
       // The sysmodule reads the file through a 4 KB buffer: every filter key must sit before the
       // (app-only) [theme] section, and that section must come last.
-      const char *th = strstr(buf, "[theme]"); assert(th != nullptr && static_cast<size_t>(th - buf) < 2400);
+      const char *th = strstr(buf, "[theme]"); assert(th != nullptr && static_cast<size_t>(th - buf) < 4000);
       assert(strstr(th + 1, "[") == nullptr && strstr(th, "[deadzone]") == nullptr);
       assert(n < 3200);
       dz::Config d; dz::ParseConfig(buf, n, d); for (int i = 0; i < dz::PadCount; i++) assert(d.pad[i].left == 50 && d.pad[i].right == 50); }
     { dz::Config d; char buf[64]; size_t n = dz::FormatConfig(buf, sizeof buf, d); assert(n < sizeof buf); }  // tiny buffer is safe
 
+    // Axis snap.
+    {
+        int32_t x, y;
+        x = 20000; y = 3000;   dz::ApplyAxisSnap(x, y, dz::SnapCardinal); assert(y == 0 && x > 20000);
+    }
+    {
+        int32_t x = 20000, y = 20000; dz::ApplyAxisSnap(x, y, dz::SnapCardinal); assert((x == 0 || y == 0) && (x != 0 || y != 0)); // 45 degrees goes to one axis
+        x = 10000; y = 12000; dz::ApplyAxisSnap(x, y, dz::SnapPrincipal); assert(x == y && x > 0);                                  // diagonal
+        x = 10000; y = 2000;  dz::ApplyAxisSnap(x, y, dz::SnapPrincipal); assert(y == 0 && x > 10000);
+        x = 20000; y = 3000;  dz::ApplyAxisSnap(x, y, dz::SnapIntercardinal); assert(x == y && x > 0);
+        x = -3000; y = -20000; dz::ApplyAxisSnap(x, y, dz::SnapIntercardinal); assert(x < 0 && y < 0 && x == y);
+        x = 0; y = -9000; dz::ApplyAxisSnap(x, y, dz::SnapCardinal); assert(x == 0 && y == -9000);                              // magnitude kept
+        x = 0; y = 0; dz::ApplyAxisSnap(x, y, dz::SnapPrincipal); assert(x == 0 && y == 0);
+        x = 1234; y = 4321; dz::ApplyAxisSnap(x, y, dz::SnapNone); assert(x == 1234 && y == 4321);
+        // magnitude is preserved
+        x = 12000; y = 5000; dz::ApplyAxisSnap(x, y, dz::SnapPrincipal);
+        const double m = std::sqrt(double(x) * x + double(y) * y); assert(std::fabs(m - 13000.0) < 2.0);
+        // config round trip
+        dz::Config c; c.pad[2].snap_left = 3; c.pad[8].snap_right = 1; c.pad[0].snap_left = 99;
+        char b[dz::ConfigBufMax]; const size_t bn = dz::FormatConfig(b, sizeof b, c);
+        dz::Config r; dz::ParseConfig(b, bn, r);
+        assert(r.pad[2].snap_left == 3 && r.pad[8].snap_right == 1 && r.pad[0].snap_left == 3 && r.pad[1].snap_left == 0);   // 99 clamps to 3
+        assert(bn < 4000 && strstr(b, "[theme]") != nullptr);
+        printf("config size %zu bytes, theme section at %zu\n", bn, static_cast<size_t>(strstr(b, "[theme]") - b));
+        // a full config must fit the sysmodule's read buffer with room to spare
+        dz::Config big; for (int i = 0; i < dz::PadCount; i++) { big.pad[i].left = 50; big.pad[i].sat_left = 10; big.pad[i].curve_left = -100; big.pad[i].neg_left = 90; big.pad[i].snap_left = 3; big.pad[i].snap_right = 3; }
+        const size_t bn2 = dz::FormatConfig(b, sizeof b, big); assert(bn2 < dz::ConfigBufMax / 2);
+        // snap is part of the profile comparison
+        dz::Config a2, b2; assert(dz::SamePads(a2, b2)); b2.pad[4].snap_right = 2; assert(!dz::SamePads(a2, b2));
+        // FilterStick applies snap last
+        x = 9000; y = 1500; dz::FilterStick(x, y, 0, true, 100, 0, 0, dz::SnapCardinal); assert(y == 0);
+    }
+    // Font option round trip (default monospace).
+    { dz::Config d; assert(!d.variable_font);
+      dz::Config v; v.variable_font = true; char fb[4096]; size_t fn = dz::FormatConfig(fb, sizeof fb, v);
+      dz::Config r; dz::ParseConfig(fb, fn, r); assert(r.variable_font);
+      fn = dz::FormatConfig(fb, sizeof fb, d); dz::Config r2; r2.variable_font = true; dz::ParseConfig(fb, fn, r2); assert(!r2.variable_font); }
     // Defaults: dark theme, custom colors start as the dark palette.
     { dz::Config d; assert(d.theme == dz::ThemeDark); for (int k = 0; k < dz::ThemeColorCount; k++) assert(d.custom[k] == dz::DarkTheme[k]); }
 
