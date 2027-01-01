@@ -35,8 +35,13 @@ namespace ams::mitm::dzhid {
 
             /* Only applications and homebrew (hbl) are intercepted. System modules and
              * applets (home menu, overlays, ...) keep seeing the real, unfiltered input. */
+            /* NRO forwarders (Sphaira 0.9+, switch-nsp-forwarder) are installed as applications, but with
+             * title ids in 0x05xxxxxxxxxxxxxx, outside the range ncm::IsApplicationId accepts. They run
+             * as normal application processes, so they are intercepted too. */
+            static constexpr bool IsForwarderId(u64 id) { return (id >> 56) == 0x05; }
+
             static bool ShouldMitm(const sm::MitmProcessInfo &client_info) {
-                const bool r = ncm::IsApplicationId(client_info.program_id) || client_info.override_status.IsHbl();
+                const bool r = ncm::IsApplicationId(client_info.program_id) || IsForwarderId(client_info.program_id.value) || client_info.override_status.IsHbl();
                 dzrt::Crumb(r ? "A0 ShouldMitm YES, program(low32)" : "A0 ShouldMitm no, program(low32)", static_cast<int>(client_info.program_id.value & 0xFFFFFFFF));
                 return r;
             }

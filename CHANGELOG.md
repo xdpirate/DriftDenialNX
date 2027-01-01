@@ -1,3 +1,7 @@
+# v1.5.1
+### Behind the scenes
+* Fixed a bug that didn't filter inputs in Sphaira-created forwarders
+
 # v1.5.0
 ### Features
 * **Axis snap**: this new feature allows you to confine the stick output to principal, cardinal or intercardinal directions

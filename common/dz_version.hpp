@@ -7,7 +7,7 @@
 
 #define DZ_VERSION_MAJOR 1
 #define DZ_VERSION_MINOR 5
-#define DZ_VERSION_PATCH 0
+#define DZ_VERSION_PATCH 1
 #define DZ_STR_(x) #x
 #define DZ_STR(x) DZ_STR_(x)
 
